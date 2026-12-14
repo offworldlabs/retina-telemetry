@@ -20,6 +20,7 @@ from retina_telemetry.collect.host import DEFAULT_DISK_PATH
 from retina_telemetry.collect.identity import DEFAULT_DEVICE_TYPE_PATH, DEFAULT_NODE_ID_PATH
 from retina_telemetry.collect.node_config import DEFAULT_CONFIG_PATH
 from retina_telemetry.collect.tracker import DEFAULT_BASE_URL as TRACKER_URL
+from retina_telemetry.collect.versions import DEFAULT_ARTIFACT_INFO_PATH
 from retina_telemetry.collect.wizard import DEFAULT_WIZARD_FLAG_PATH
 from retina_telemetry.comms.client import DEFAULT_BASE_URL as API_URL
 from retina_telemetry.state import DEFAULT_TOKEN_PATH
@@ -75,10 +76,18 @@ class Settings:
     config_poll_s: float = field(default_factory=lambda: _float("CONFIG_POLL_S", 30.0))
     status_interval_s: float = field(default_factory=lambda: _float("STATUS_INTERVAL_S", 10.0))
 
-    #: Image tags, passed in by compose. retina_node has no readable source on
-    #: a node today, so it is normally absent.
-    owl_os: str | None = field(default_factory=lambda: os.environ.get("OWL_OS_V"))
-    retina_node: str | None = field(default_factory=lambda: os.environ.get("RETINA_NODE_V"))
+    #: Image tags, passed in by compose. An empty one is unset: compose passes
+    #: ``${OWL_OS_V:-}``, and an empty string is not a version.
+    #:
+    #: owl_os is normally absent here and read from ``artifact_info_path`` at
+    #: each beat instead; set, it wins. retina_node is the release the
+    #: retina-node artifact was built as, stamped into the manifest at build.
+    owl_os: str | None = field(default_factory=lambda: os.environ.get("OWL_OS_V") or None)
+    retina_node: str | None = field(default_factory=lambda: os.environ.get("RETINA_NODE_V") or None)
+    #: Mender's record of the installed OS artifact, mounted from the host.
+    artifact_info_path: Path = field(
+        default_factory=lambda: _path("ARTIFACT_INFO_PATH", DEFAULT_ARTIFACT_INFO_PATH)
+    )
     blah2_image: str | None = field(default_factory=lambda: os.environ.get("BLAH2_V"))
     retina_tracker: str | None = field(default_factory=lambda: os.environ.get("RETINA_TRACKER_V"))
 

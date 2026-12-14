@@ -100,6 +100,35 @@ def test_a_node_registers_and_heartbeats(node, server):
     assert service.state.snapshot().registered
 
 
+def test_a_heartbeat_names_the_os_release_from_menders_record_and_the_stack_from_compose(
+    node, server, monkeypatch
+):
+    """The two versions that had no source on a node: the OS from the file
+    Mender keeps, the stack from what the artifact build stamped in."""
+    (node / "artifact_info").write_text("artifact_name=owl-os-pi5-v0.20.0\n")
+    monkeypatch.setenv("OWL_OS_V", "")  # as compose passes it: set, and empty
+    monkeypatch.setenv("RETINA_NODE_V", "retina-node-v0.4.9.0")
+    service = Service(settings_for(node, server, artifact_info_path=node / "artifact_info"))
+
+    run_briefly(service, until=lambda: server.received("heartbeat"))
+
+    versions = server.received("heartbeat")[0].body["versions"]
+    assert versions["owl_os"] == "v0.20.0"
+    assert versions["retina_node"] == "retina-node-v0.4.9.0"
+
+
+def test_a_heartbeat_leaves_out_a_version_the_node_cannot_read(node, server, monkeypatch):
+    monkeypatch.setenv("OWL_OS_V", "")
+    monkeypatch.setenv("RETINA_NODE_V", "")
+    monkeypatch.delenv("BLAH2_V", raising=False)
+    monkeypatch.delenv("RETINA_TRACKER_V", raising=False)
+    service = Service(settings_for(node, server, artifact_info_path=node / "absent"))
+
+    run_briefly(service, until=lambda: server.received("heartbeat"))
+
+    assert "versions" not in server.received("heartbeat")[0].body
+
+
 def test_it_sends_its_configuration_after_registering(node, server):
     """Registration returns a config_version, but the node still resends on
     start because it does not persist one."""
