@@ -98,7 +98,8 @@ absent rather than producing a payload that would misrepresent them.
 | ``health.temp_c`` | ``HostSnapshot.temp_c`` |
 | ``health.blah2`` | ``Blah2Client.last_poll_ok`` → ``"up"`` / ``"down"`` / ``null`` |
 | ``health.adsb`` | ``DetectionPoll.adsb is not None`` → ``"up"`` / omitted |
-| ``versions.*`` | caller (compose env vars, ``RETINA_TRACKER_V`` among them) |
+| ``versions.owl_os`` | caller (``collect/versions.py``, from Mender's ``artifact_info``; ``OWL_OS_V`` overrides) |
+| ``versions.*``, the rest | caller (compose env vars, ``RETINA_NODE_V`` and ``RETINA_TRACKER_V`` among them) |
 | ``errors`` | caller (``errors.py``) |
 
 Anything marked "caller" is not collected by stage 1 and cannot be. Those are

@@ -51,7 +51,8 @@ def build_heartbeat(
     | ``health.temp_c`` | ``host.temp_c`` |
     | ``health.blah2`` | ``blah2_up`` |
     | ``health.adsb`` | ``adsb_present`` |
-        | ``versions.*`` | compose env vars, read by ``__main__`` |
+        | ``versions.owl_os`` | ``collect/versions.py``, from Mender's ``artifact_info``; ``OWL_OS_V`` overrides |
+        | ``versions.*``, the rest | compose env vars, read by ``__main__`` |
     | ``errors`` | ``errors.py`` |
 
     Args:
@@ -92,9 +93,12 @@ def build_heartbeat(
             is not the same as broken, and the spec has no vocabulary for
             "disabled" — so the field is omitted rather than reported ``"down"``.
         owl_os, retina_node, blah2_image, retina_tracker: image and OS
-            versions. Omitted when unknown; ``retina_node`` currently has no
-            readable source at all. ``retina_tracker`` names the release whose
-            tracks the frames carry, and arrived with them in contract 1.6.0.
+            versions. Omitted when unknown. ``owl_os`` is the release Mender
+            records as installed, absent on a host that is not owl-os.
+            ``retina_node`` is the release the retina-node artifact was built
+            as, absent in a stack not installed from one. ``retina_tracker``
+            names the release whose tracks the frames carry, and arrived with
+            them in contract 1.6.0.
         errors: bounded list accumulated since the last beat, cleared once a
             beat is acknowledged.
 

@@ -254,7 +254,10 @@ def probe_heartbeat() -> None:
         "queue_depth" not in type(beat.health).model_fields,
         "removed in v1.1.1 accepted",
     )
-    note("versions omitted", "no readable source yet; needs the owl-os provides snapshot")
+    note(
+        "versions omitted",
+        "this probe passes none; on a node they come from compose and Mender's artifact_info",
+    )
 
     print(f"\n  {BOLD}what the server would receive:{RESET}")
     _json(beat)

@@ -56,6 +56,7 @@ from retina_telemetry.collect.host import HostReader
 from retina_telemetry.collect.identity import IdentityUnavailable
 from retina_telemetry.collect.node_config import ConfigUnavailable, NodeConfigRaw
 from retina_telemetry.collect.tracker import TrackerClient, TrackerFrame
+from retina_telemetry.collect.versions import read_os_release
 from retina_telemetry.comms.client import Client, Kind, Outcome
 from retina_telemetry.comms.levels import apply_response
 from retina_telemetry.comms.lifecycle import NodeState, Registrar, derive_state, explain
@@ -432,7 +433,8 @@ class Service:
                     host=host,
                     blah2_up=self.blah2.last_poll_ok,
                     adsb_present=self.blah2.last_adsb_present,
-                    owl_os=self.settings.owl_os,
+                    owl_os=self.settings.owl_os
+                    or read_os_release(self.settings.artifact_info_path),
                     retina_node=self.settings.retina_node,
                     blah2_image=self.settings.blah2_image,
                     retina_tracker=self.settings.retina_tracker,

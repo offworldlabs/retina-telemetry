@@ -28,6 +28,12 @@
       # Identity: node_id and device_type. Read-only, and the only reason this
       # container runs as root — the files are 0600 root-owned.
       - ${MENDER_DATA_DIR:-/data/mender}:/data/mender:ro
+      # Mender's record of the installed OS artifact, /etc/mender/artifact_info,
+      # which is where `versions.owl_os` comes from. The directory is mounted
+      # rather than the file: Docker creates a missing bind source as a
+      # directory. Only owl-os has it; a desktop node leaves this mount out
+      # (retina-node's docker-compose.desktop.yml) and reports no OS release.
+      - ${MENDER_CONF_DIR:-/etc/mender}:/host/etc-mender:ro
       # The merged node configuration, same mount every other service takes.
       - ${CONFIG_DIR:-/data/retina-node/config}:/data/retina-node/config:ro
       # retina-gui's device state: the consent records, the setup-wizard flag
@@ -43,7 +49,7 @@
 
     # No docker socket. blah2 and ADS-B liveness are derived from the detection
     # poll — which distinguishes down from wedged, where container state cannot
-    # — and versions come from the env vars below.
+    # — and versions come from the env vars below, the OS release apart.
 
     environment:
       # Without this, host.py defaults to /data — which is not mounted, only its
@@ -53,8 +59,9 @@
       # which is all statvfs needs.
       - DISK_PATH=/data/mender
       # Image tags, so `versions` in the heartbeat reports something true.
-      # RETINA_NODE_V has no source on a node today; it is passed here so it
-      # starts working the moment one exists.
+      # RETINA_NODE_V is the stack's own release: retina-node's artifact build
+      # writes the artifact's name over the empty default below. OWL_OS_V
+      # stays empty on a node, and the OS release is read from the mount above.
       - BLAH2_V=${BLAH2_V:-v0.3.16}
       - OWL_OS_V=${OWL_OS_V:-}
       - RETINA_NODE_V=${RETINA_NODE_V:-}

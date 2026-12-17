@@ -731,6 +731,25 @@ Until that exists:
 
 Omit what we cannot read. An absent optional field is more honest than a fabricated one.
 
+**Both interims are now taken** (December 2026), because the server's fleet pages want
+the node's own word on its versions as the fallback when Mender's is out of date:
+
+- `owl_os`: `collect/versions.py` reads `artifact_info` at each beat. retina-node mounts
+  the host's `/etc/mender` read-only at `/host/etc-mender` (the directory, not the file:
+  Docker creates a missing bind source as a directory). The name is cut to the release,
+  `owl-os-pi5-v0.20.0` → `v0.20.0`, which is exactly what Mender's inventory reports as
+  `rootfs-image.owl-os-pi5.version`, so the two can be compared as they are. A set
+  `OWL_OS_V` still wins.
+- `retina_node`: `scripts/build_mender_artifact.sh` in retina-node writes the artifact's
+  own name (`retina-node-v0.4.9.0`, Mender's spelling again) over the empty
+  `RETINA_NODE_V` default as it builds the manifest. No file, no mount.
+
+An empty `OWL_OS_V` or `RETINA_NODE_V` is now unset. Compose passes `${OWL_OS_V:-}`, so
+the variable is always present, and an empty string used to go out as a version.
+
+**Not yet run on a node.** `artifact_info` was read on Owl in August (above), but the
+mount and the read through it have only been exercised by the unit tests.
+
 ### `state` has a vocabulary clash
 
 `HeartbeatRequest.state` is required. The spec's example value is `"streaming"`.
