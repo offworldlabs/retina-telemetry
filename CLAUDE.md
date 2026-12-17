@@ -120,8 +120,12 @@ Nothing here is buildable from this repo, and the first one blocks every node:
 | Collect the owner's contact details | shipped | Landed 2026-09-16. A skippable wizard step after the agreements step, plus a block under Remote support on the Configuration page, writing `/data/retina-gui/telemetry-contact.json` |
 | Collect the address that **owns** the node | shipped | Landed 2026-09-22. A Node claim section on the Configuration page writing `/data/retina-gui/telemetry-claim.json`. One Send link button since retina-gui#96: every press writes the address and a fresh `send_requested_at`. Not the contact email: see `docs/data-sources.md` §4 |
 
-`owl-os` separately owes a `mender-update show-provides` snapshot so
-`versions.retina_node` has a source. Optional field; omitted honestly until then.
+Both versions that had no source on a node now have one, and neither waits on
+`owl-os`. `versions.retina_node` is `RETINA_NODE_V`, which retina-node's
+artifact build stamps into the manifest (retina-node#56). `versions.owl_os` is
+read from `/etc/mender/artifact_info`, which retina-node mounts read-only;
+`OWL_OS_V` overrides it. Both stay optional and are omitted where there is
+nothing to read, as on a host that is not owl-os.
 
 ## Facts that are easy to get wrong
 

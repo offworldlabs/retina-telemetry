@@ -155,7 +155,8 @@ def test_versions_omitted_when_none_are_known():
 
 
 def test_partial_versions_send_what_is_readable():
-    """retina_node currently has no readable source, so this is the real case."""
+    """A stack not installed from a retina-node artifact has no retina_node to
+    report, so this is a real case."""
     beat = build(owl_os="owl-os-pi5-v0.11.1-dev", blah2_image="v0.3.16")
 
     assert beat.versions.owl_os == "owl-os-pi5-v0.11.1-dev"
