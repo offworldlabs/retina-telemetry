@@ -223,8 +223,8 @@ def explain(state: NodeState) -> str | None:
         ),
         NodeState.REGISTERING: (
             "registering. A refusal here is deliberately opaque and is the normal "
-            "answer while Mender acceptance propagates; a reflashed board waits until "
-            "an operator opens a 24-hour reflash window."
+            "answer while Mender acceptance propagates; a reflashed node waits until its "
+            "owner allows it to register again on its page in the RETINA dashboard."
         ),
         NodeState.AWAITING_CONFIG: (
             "registered, but waiting to send its configuration before it can report. "

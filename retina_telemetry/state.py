@@ -22,10 +22,11 @@ Two values come from the server rather than from the node: the ``token`` and
 the ``config_version``. They differ in exactly one way, and it decides which
 gets written to disk.
 
-**The token has one source and it is operator-gated.** Only
-``POST /nodes/register`` mints one, and for an identity the server has already
-seen that succeeds only if an operator has opened a 24-hour reflash window.
-Losing it strands the node until a human intervenes.
+**The token has one source and it is gated.** Only ``POST /nodes/register``
+mints one, and for an identity the server has already registered that succeeds
+only once its owner or an admin has allowed it, or, with no confirmed owner,
+after the node has been silent for about two hours. Losing the token usually
+strands the node until a human intervenes.
 
 **``config_version`` has two sources and one of them is cheap.**
 ``PUT /nodes/config`` takes no ``config_version`` in its body and *returns* the

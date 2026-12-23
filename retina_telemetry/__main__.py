@@ -113,9 +113,11 @@ def _refusal_detail(outcome: Outcome) -> str:
         return (
             "the server has refused to register this node, without saying why. This is normal "
             "on a newly flashed node and clears on its own once Mender has accepted it, so it "
-            "is worth leaving alone for an hour or so. If it persists beyond that, the node is "
-            "probably not accepted in Mender, or is waiting on an operator to open the "
-            "24-hour window a reflashed board needs."
+            "is worth leaving alone for an hour or so. If this node was registered before and "
+            "has been reflashed, its owner has to allow it to register again on the node's page "
+            "in the RETINA dashboard, and it then registers within a few minutes. With no "
+            "confirmed owner it registers by itself after about two hours. If it persists "
+            "beyond that, the node is probably not accepted in Mender."
         )
     return (
         f"cannot reach the server to register: {outcome.describe()}. Nothing is wrong with "
