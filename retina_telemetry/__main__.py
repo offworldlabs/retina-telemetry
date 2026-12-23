@@ -53,7 +53,7 @@ from retina_telemetry.collect.claim import Nomination
 from retina_telemetry.collect.consent import Consent
 from retina_telemetry.collect.contact import Contact
 from retina_telemetry.collect.host import HostReader
-from retina_telemetry.collect.identity import IdentityUnavailable
+from retina_telemetry.collect.identity import DeviceKeyUnavailable, IdentityUnavailable
 from retina_telemetry.collect.node_config import ConfigUnavailable, NodeConfigRaw
 from retina_telemetry.collect.tracker import TrackerClient, TrackerFrame
 from retina_telemetry.comms.client import Client, Kind, Outcome
@@ -188,6 +188,13 @@ class Service:
             return identity_reader.read_node_id(self.settings.node_id_path)
         except IdentityUnavailable as exc:
             self.errors.add(f"identity: {exc}")
+            return None
+
+    def device_signer(self) -> Callable[[bytes], bytes] | None:
+        try:
+            return identity_reader.read_device_key(self.settings.device_key_path)
+        except DeviceKeyUnavailable as exc:
+            self.errors.add(f"device key: {exc}; registering without a signature")
             return None
 
     def consent(self) -> Consent:
@@ -353,7 +360,8 @@ class Service:
 
             self._registering.set()
             try:
-                outcome = self.registrar.attempt(payload)
+                # The key is read for each attempt and not kept between them.
+                outcome = self.registrar.attempt(payload, sign=self.device_signer())
             finally:
                 self._registering.clear()
 

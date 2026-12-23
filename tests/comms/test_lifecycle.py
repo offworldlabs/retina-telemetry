@@ -1,7 +1,16 @@
-import pytest
+import base64
+import hashlib
+from types import SimpleNamespace
 
+import pytest
+import requests
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+
+from retina_telemetry.collect.identity import read_device_key
 from retina_telemetry.comms.client import Backoff, Client, Kind, Outcome
 from retina_telemetry.comms.lifecycle import NodeState, Registrar, derive_state, explain
+from tests.collect.test_identity import pem
 from tests.comms.conftest import REGISTRATION
 
 
@@ -418,3 +427,55 @@ def test_the_registrar_actually_passes_it(state):
     Registrar(client, state).attempt({"node_id": "ret824685c9"})
 
     assert client.post.call_args.kwargs["timeout_s"] == REGISTER_TIMEOUT_S
+
+
+# ── signing with the device key ──────────────────────────────────────
+
+
+def signed(request):
+    """The signature a registration carried, and the text it has to cover."""
+    version, _, encoded = request.headers.get("Retina-Node-Signature", "").partition("=")
+    assert version == "v1"
+    text = (
+        "retina-node-registration-v1\n"
+        + request.body["node_id"]
+        + "\n"
+        + request.headers["Retina-Node-Timestamp"]
+        + "\n"
+        + hashlib.sha256(request.raw).hexdigest()
+    )
+    return base64.b64decode(encoded, validate=True), text.encode()
+
+
+def test_rsa_and_p256_keys_each_sign_their_own_way(registrar, server, tmp_path):
+    """A node keeps the key it enrolled with, so not every one is Ed25519."""
+    path = tmp_path / "mender-agent.pem"
+    for key, algorithm in (
+        (rsa.generate_private_key(65537, 2048), (padding.PKCS1v15(), hashes.SHA256())),
+        (ec.generate_private_key(ec.SECP256R1()), (ec.ECDSA(hashes.SHA256()),)),
+    ):
+        path.write_bytes(pem(key))
+        registrar.attempt(REGISTRATION, sign=read_device_key(path))
+
+        key.public_key().verify(*signed(server.received("register")[-1]), *algorithm)
+
+
+def test_a_signature_is_timed_by_the_server_s_clock(state, server, monkeypatch):
+    """This node's clock is an hour slow. Once an answer has carried a usable
+    Date, attempts are timed by it and the seconds since; an answer without one
+    changes nothing."""
+    uptime = 0
+    clock = SimpleNamespace(time=lambda: 1767222000.0, monotonic=lambda: uptime)
+    monkeypatch.setattr("retina_telemetry.comms.client.time", clock)
+    session = requests.Session()
+    session.hooks["response"] = lambda answer, **_: answer.headers.update(Date=date)
+    registrar = Registrar(Client(server.url, session=session), state)
+
+    new_year = "Thu, 01 Jan 2026 00:00:00"
+    server.enqueue("register", 403, count=6)
+    for date in (None, "soon", f"{new_year} -0000", f"{new_year} GMT", "soon", None):
+        registrar.attempt(REGISTRATION, sign=lambda text: b"signature")
+        uptime += 5
+
+    timestamps = [r.headers["Retina-Node-Timestamp"] for r in server.received("register")]
+    assert timestamps == ["1767222000"] * 4 + ["1767225605", "1767225610"]

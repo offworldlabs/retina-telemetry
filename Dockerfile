@@ -25,9 +25,10 @@ LABEL org.opencontainers.image.title="retina-telemetry" \
       org.opencontainers.image.source="https://github.com/offworldlabs/retina-telemetry"
 
 # Runs as root, deliberately. It reads /proc for host-wide CPU, and /data/mender
-# is 0600 root-owned — the node_id and device_type live there. A non-root user
-# would need those relaxed, which is a worse trade than root in a container that
-# binds no ports and mounts everything else read-only.
+# is 0600 root-owned — the node_id, the device_type and the device key that signs
+# the registration live there. A non-root user would need those relaxed, which is
+# a worse trade than root in a container that binds no ports and mounts
+# everything else read-only.
 
 COPY --from=build /wheels /wheels
 RUN pip install --no-cache-dir --no-index --find-links=/wheels retina-telemetry \

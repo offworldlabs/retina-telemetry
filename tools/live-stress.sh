@@ -113,7 +113,7 @@ run_phase () {
     -v "$REMOTE_DIR/app:/app:ro" -v "$SCRATCH:/scratch" -v /data/mender:/data/mender:ro \
     -v /data/retina-gui:/data/retina-gui:ro \
     -w /app "$IMAGE" \
-    sh -c "pip install --quiet --no-cache-dir --timeout 60 --retries 10 requests PyYAML pydantic \
+    sh -c "pip install --quiet --no-cache-dir --timeout 60 --retries 10 requests PyYAML pydantic cryptography \
            && timeout ${RUN_FOR} python -m retina_telemetry; true" 2>&1 | tail -3
 }
 

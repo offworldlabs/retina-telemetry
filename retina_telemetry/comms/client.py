@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import logging
 import random
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from enum import StrEnum, auto
 from typing import Any
 
@@ -182,6 +185,22 @@ class Client:
             session = requests.Session()
             session.headers["User-Agent"] = USER_AGENT
         self._session = session
+        #: The ``Date`` of the server's last answer, and the monotonic time it
+        #: arrived. One tuple, because several threads share this client.
+        self._server_clock: tuple[float, float] | None = None
+
+    def now(self) -> float:
+        """Unix time by the server's clock, or by ours until it has answered.
+
+        Counted on from its last answer with the monotonic clock, so a node
+        whose own clock is wrong, or is corrected in between, still agrees with
+        the server.
+        """
+        seen = self._server_clock
+        if seen is None:
+            return time.time()
+        date, arrived = seen
+        return date + time.monotonic() - arrived
 
     def post(self, path: str, payload: dict[str, Any], **kwargs: Any) -> Outcome:
         """Registration and detections. There is deliberately no ``put``: the
@@ -197,6 +216,7 @@ class Client:
         *,
         token: str | None = None,
         timeout_s: tuple[float, float] | float | None = None,
+        auth: Callable[[Any], Any] | None = None,
     ) -> Outcome:
         """Send one request and classify the answer.
 
@@ -210,6 +230,8 @@ class Client:
             timeout_s: overrides the client default. The detection stream wants
                 a short one so a slow request is abandoned and the next frame
                 goes out fresh.
+            auth: handed to ``requests``, which calls it with the prepared
+                request to add headers that depend on the final body.
         """
         headers = {"Authorization": f"Bearer {token}"} if token else {}
 
@@ -220,6 +242,7 @@ class Client:
                 json=payload,
                 headers=headers,
                 timeout=timeout_s if timeout_s is not None else self._timeout_s,
+                auth=auth,
             )
         except Exception as exc:  # noqa: BLE001 - no transport failure may escape
             # Deliberately broad: requests raises a family of exceptions for
@@ -234,6 +257,10 @@ class Client:
                 path=path,
             )
 
+        arrived = time.monotonic()
+        date = _date(response)
+        if date is not None:
+            self._server_clock = (date, arrived)
         return _classify(method, path, response)
 
 
@@ -264,6 +291,15 @@ def _json_or_none(response: Any) -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001 - an unparseable body is not an error here
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _date(response: Any) -> float | None:
+    """Read ``Date`` as Unix time. ``None`` if absent, unparseable or without a zone."""
+    try:
+        date = parsedate_to_datetime((response.headers or {}).get("Date"))
+        return date.timestamp() if date.tzinfo else None
+    except Exception:  # noqa: BLE001 - it raises OverflowError too, not only ValueError
+        return None
 
 
 def _retry_after(response: Any) -> int | None:

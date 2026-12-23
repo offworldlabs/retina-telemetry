@@ -20,8 +20,9 @@ we bind no ports, and there is no event bus. Every one of these is us pulling.
 | 2 | `/data/retina-node/config/config.yml` | read-only mount, hashed | all of `NodeConfig`, plus `cpi`, `delayMax`, `fs`, `truth.adsb.enabled` | §4 |
 | 3 | `/data/mender/node_id` | read once at boot | identity | §3 |
 | 4 | `/data/retina-gui/telemetry-consent.json` | read-only — **not written yet** | whether we may talk to the server at all | §4 |
+| 5 | `/data/mender/mender-agent.pem` | read fresh for each registration attempt | the signature on a registration | §3 |
 
-One HTTP client, two file reads, one file still to be defined.
+One HTTP client, three file reads, one file still to be defined.
 
 Outbound, in the same category: a status document this service writes for retina-gui
 to read. We bind no ports, so a file is the
@@ -324,6 +325,27 @@ Unlike `node_id`, a missing `board_model` is **not** fatal — it is diagnostic 
 losing it must never stop a node registering. The two readers differ in failure
 behaviour on purpose.
 
+### The device key
+
+A node signs its registration with its device key, the Mender client's own private key at
+**`/data/mender/mender-agent.pem`**. On the OS image `/var/lib/mender` links to
+`/data/mender`, so it is in the directory we already mount. The public half is what the
+client sent Mender.
+
+The client version the OS pins (`mender-client4` 5.1.0) generates an Ed25519 key, stored
+as unencrypted PKCS#8 PEM, mode `0600` root:root. It keeps a key that already exists, so a
+node first enrolled by an older client can hold an RSA key.
+
+The signature and its timestamp travel in two headers, `Retina-Node-Timestamp` and
+`Retina-Node-Signature`, as the contract describes under `registerNode`. The timestamp
+follows the server's clock, taken from the `Date` of its last answer, and the board's clock
+until there is one.
+
+The key is read for each registration attempt and is never logged, copied or sent. Usable
+types are Ed25519, ECDSA P-256 and RSA of 2048 to 4096 bits, as unencrypted PEM. With a
+missing or unusable key the node registers without the signature headers, and `errors`
+says why.
+
 ### Two landmines
 
 1. `retina-gui/src/app.py:96` — `get_node_id()` returns the **string `'Unknown'`** when
@@ -515,6 +537,11 @@ A resend then has nothing on file to mail, so a fresh ask on a node the server h
 address for is answered with `PUT` instead. Nothing is sent on a release by itself: the
 owner may have released the node to hand it on. Found on jonathan-node-1 on 2026-09-23.
 
+**A server that cannot send mail** answers either call with `503` `mail_unavailable`,
+handled here like any other server error. Offering a changed address is tried three times,
+honouring `Retry-After`, and again on a later config pass. A resend is sent once and waits
+for the owner to ask again. Each failure is recorded in `errors`.
+
 `email` is state and `send_requested_at` is an event, and keeping them apart is what
 lets retina-gui stay ignorant of the wire: it records what the owner wants, and
 `collect/claim.py` plus the config loop decide which of the two calls achieves it. The
@@ -658,7 +685,7 @@ beside `node_id`.
 
 ## 5. Health inputs
 
-Health needs **no interface beyond the four in §0.** An earlier draft of this document
+Health needs **no interface beyond those in §0.** An earlier draft of this document
 had container state coming from the docker socket and `versions` from `docker inspect`;
 neither is necessary, and dropping the socket removes a mount from the one container on
 the node that talks to the internet.
@@ -754,6 +781,7 @@ with mounts and dependencies it cannot justify.
 | `/capture/overload-status`, `/capture/rf-status` | Not in the spec. Relevant to the RF overload incident on Owl, but that is a local diagnosis problem |
 | Pi throttle flags | No field. `vcgencmd get_throttled` works but needs `/dev/vcio` mounted plus the Pi userland binary in the image; `/sys/class/hwmon/*/name == rpi_volt` exposes `in0_lcrit_alarm` for free, but with nowhere to send it that is moot |
 | ~~`truth.adsb.delay_tolerance`, `doppler_tolerance`~~ | **No longer excluded.** Required by v1.1.1 as `delay_tolerance_us` / `doppler_tolerance_hz`, so the server knows what thresholds two nodes' associations were formed under |
+| `NodeConfig`'s nine hardware descriptors (`sdr_model`, `gain_reduction_db`, `lna_state`, `antenna_model`, `antenna_gain_dbi`, `antenna_polarisation`, `feedline_loss_db`, `local_adsb_receiver`, `notch_filters`) | Optional since contract 1.7.0, and absent means unknown. No source on a node is agreed for them |
 | `truth.adsb.enabled` | Redundant. `api/server.js:328` gates the whole enrichment on it, so the `adsb` key is present on a polled frame if and only if the flag is set — key presence *is* the flag |
 | ~~`process.data.cpi`~~ | **No longer excluded.** Required by v1.1.1 as `cpi_s`: it is the width of the window every `DetectionFrame.t` closes |
 

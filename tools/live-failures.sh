@@ -93,7 +93,7 @@ docker run --rm --network host --pull missing \
   -e HEARTBEAT_INTERVAL_S=6 -e STATUS_INTERVAL_S=3 \
   -v "$REMOTE_DIR/app:/app:ro" -v "$SCRATCH:/scratch" \
   -v /data/mender:/data/mender:ro -v /data/retina-gui:/data/retina-gui:ro -w /app \
-  "$IMAGE" sh -c "pip install --quiet --no-cache-dir --timeout 60 --retries 10 requests PyYAML pydantic \
+  "$IMAGE" sh -c "pip install --quiet --no-cache-dir --timeout 60 --retries 10 requests PyYAML pydantic cryptography \
                   && timeout 80 python -m retina_telemetry; true"
 echo "── status document at the end ──"
 cat "$SCRATCH/status.json"

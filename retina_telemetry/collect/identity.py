@@ -22,10 +22,20 @@ is the lifecycle's decision, not collection's.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
+
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 DEFAULT_NODE_ID_PATH = Path("/data/mender/node_id")
 DEFAULT_DEVICE_TYPE_PATH = Path("/data/mender/device_type")
+DEFAULT_DEVICE_KEY_PATH = Path("/data/mender/mender-agent.pem")
+
+#: Several times the largest key we can use: an RSA-4096 PEM is about 3 KB.
+MAX_DEVICE_KEY_BYTES = 16 * 1024
 
 #: ``ret`` plus eight lowercase hex characters, per the ingest spec's ``NodeId``.
 NODE_ID_PATTERN = re.compile(r"^ret[0-9a-f]{8}$")
@@ -33,6 +43,10 @@ NODE_ID_PATTERN = re.compile(r"^ret[0-9a-f]{8}$")
 
 class IdentityUnavailable(Exception):
     """The node has no usable identity. Never resolved by substituting one."""
+
+
+class DeviceKeyUnavailable(Exception):
+    """The node has no key it can sign with. Names the file, never quotes it."""
 
 
 def read_node_id(path: Path | str = DEFAULT_NODE_ID_PATH) -> str:
@@ -101,3 +115,50 @@ def read_board_model(path: Path | str = DEFAULT_DEVICE_TYPE_PATH) -> str | None:
         value = value[len(prefix) :].strip()
 
     return value or None
+
+
+def read_device_key(path: Path | str = DEFAULT_DEVICE_KEY_PATH) -> Callable[[bytes], bytes]:
+    """Read the node's device key, as a function that signs bytes with it.
+
+    A function rather than the key, so that nothing else holds the key or needs
+    to know its type: Ed25519, ECDSA P-256, or RSA of 2048 to 4096 bits.
+
+    Raises:
+        DeviceKeyUnavailable: if the file is missing, unreadable or too large,
+            or is not an unencrypted PEM private key of one of those types.
+    """
+    path = Path(path)
+
+    try:
+        with path.open("rb") as file:
+            pem = file.read(MAX_DEVICE_KEY_BYTES + 1)
+    except FileNotFoundError as exc:
+        raise DeviceKeyUnavailable(f"{path} does not exist") from exc
+    except OSError as exc:
+        raise DeviceKeyUnavailable(f"{path} could not be read: {exc.strerror}") from exc
+    if len(pem) > MAX_DEVICE_KEY_BYTES:
+        raise DeviceKeyUnavailable(f"{path} is too large")
+
+    # Our own words and `from None`, because the library's text could quote the file.
+    try:
+        key = load_pem_private_key(pem, password=None)
+    except TypeError:  # it wants a password
+        raise DeviceKeyUnavailable(f"{path} holds an unsupported key: encrypted") from None
+    except UnsupportedAlgorithm:
+        raise DeviceKeyUnavailable(f"{path} holds an unsupported key: unknown type") from None
+    except Exception:  # noqa: BLE001 - ValueError as documented, and nothing may escape
+        raise DeviceKeyUnavailable(f"{path} is not a private key in PEM") from None
+
+    if isinstance(key, ed25519.Ed25519PrivateKey):
+        return key.sign
+    if isinstance(key, ec.EllipticCurvePrivateKey):
+        if isinstance(key.curve, ec.SECP256R1):
+            return lambda data: key.sign(data, ec.ECDSA(hashes.SHA256()))
+        kind = f"EC on {key.curve.name}"
+    elif isinstance(key, rsa.RSAPrivateKey):
+        if 2048 <= key.key_size <= 4096:
+            return lambda data: key.sign(data, padding.PKCS1v15(), hashes.SHA256())
+        kind = f"RSA of {key.key_size} bits"
+    else:
+        kind = type(key).__name__.removesuffix("PrivateKey")
+    raise DeviceKeyUnavailable(f"{path} holds an unsupported key: {kind}")

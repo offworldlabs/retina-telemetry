@@ -4,7 +4,7 @@ The node-side telemetry uplink for the RETINA passive radar fleet. One container
 node, owning everything sent to the server: registration, detection streaming,
 heartbeat, config sync. Nothing else on the node talks to `api.retina.fm`.
 
-**Status: built, and implementing spec v1.6.1.** Tracks and ADS-B position tags
+**Status: built, and implementing spec v1.8.0.** Tracks and ADS-B position tags
 (1.5.0 and 1.6.0) were run against **production** on jonathan-node-1 on 2026-09-25,
 with the branch code mounted into both containers for about half an hour: every frame
 accepted, and every track's `hit` checked against the tracker's own record. Details in
@@ -137,6 +137,10 @@ Full detail and citations in `docs/data-sources.md`. The short version:
   `get_node_id()` returns the string `'Unknown'` on failure — do not reuse it. The
   `network.node_id: "ret000000000"` in `retina-node/config/default.yml` is a
   placeholder that fails the spec's pattern; ignore it.
+- **A node signs its registration with its device key.** The signature goes in two
+  headers, because the body refuses unknown fields, and covers the exact bytes sent. Its
+  timestamp follows the server's clock. With no usable key the headers are left off and
+  `errors` says why. See `docs/data-sources.md` §3.
 - **The ADS-B association is not blah2's.** blah2-api adds it, only when ADS-B is
   enabled, as objects rather than hex strings. Since contract 1.5.0 the whole object
   goes on the wire as an `AdsbTag`, so the server can place the detection itself;
@@ -222,7 +226,7 @@ Full detail and citations in `docs/data-sources.md`. The short version:
   absence, so dropping the key produces a payload it rejects. `to_wire` also applies
   `mode="json"`, which is load-bearing: without it the acceptance timestamps stay as
   `datetime` objects and `json.dumps` refuses the registration payload outright.
-  **Sixteen fields are required-and-nullable in v1.6.1** (two inside `Track`, which is
+  **Sixteen fields are required-and-nullable in v1.8.0** (two inside `Track`, which is
   why `to_wire`'s rule reaches into lists), so payloads go out through
   `wire.to_wire`, never `model_dump(exclude_none=True)` directly.
   `tests/wire/test_serialise.py` pins the inventory by name and fails if the spec grows
@@ -293,8 +297,9 @@ that get re-litigated if the reasoning is not written down.
   beam fields were changed with the server author's agreement, relayed by Josh, and their
   next revision did not carry it, so our edit was silently reverted on adoption. **Check
   `NodeConfig.beam_width_deg` when adopting any revision**, and expect to reapply it.
-  Checked on adopting `1.2.2` (2026-09-16), `1.4.0` (2026-09-22) and `1.6.1`
-  (2026-09-25): it survived every time, nullable as agreed. Keep checking anyway.
+  Checked on adopting `1.2.2` (2026-09-16), `1.4.0` (2026-09-22), `1.6.1`
+  (2026-09-25) and `1.8.0` (2026-12-23): it survived every time, nullable as agreed.
+  Keep checking anyway.
 - **The spec is the scope.** If a field is not in it, we do not collect it — however
   cheap or obviously useful it looks. Wanting something new means asking the server
   author, not a field we add unilaterally. This has already removed Pi

@@ -28,6 +28,7 @@ booleans that ``__main__`` computes. Keeping the import out is what stops
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
 
@@ -38,6 +39,7 @@ from retina_telemetry.comms.client import (
     Kind,
     Outcome,
 )
+from retina_telemetry.comms.signature import registration_signature
 from retina_telemetry.state import Snapshot, State
 from retina_telemetry.wire.models import State as WireState
 
@@ -262,13 +264,22 @@ class Registrar:
             base_s=REGISTER_BACKOFF_BASE_S, maximum_s=REGISTER_BACKOFF_MAX_S
         )
 
-    def attempt(self, payload: dict[str, Any]) -> Outcome:
+    def attempt(
+        self, payload: dict[str, Any], *, sign: Callable[[bytes], bytes] | None = None
+    ) -> Outcome:
         """Try once. Stores the token on success; never retries here.
 
         Retrying is the caller's loop, so a stop signal can interrupt it — a
         method that slept internally could not be shut down promptly.
+
+        Args:
+            sign: signs with the node's device key, for this attempt only.
+                Without it the registration goes out unsigned.
         """
-        outcome = self._client.post(REGISTER_PATH, payload, timeout_s=REGISTER_TIMEOUT_S)
+        auth = None
+        if sign is not None:
+            auth = registration_signature(payload["node_id"], sign, self._client.now)
+        outcome = self._client.post(REGISTER_PATH, payload, timeout_s=REGISTER_TIMEOUT_S, auth=auth)
 
         if outcome.ok:
             body = outcome.body or {}

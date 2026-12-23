@@ -79,6 +79,6 @@ docker run --rm --network host \
   -v /data:/data:ro \
   -w /app \
   "$IMAGE" \
-  sh -c "pip install --quiet --no-cache-dir --timeout 60 --retries 10 requests PyYAML pydantic \
+  sh -c "pip install --quiet --no-cache-dir --timeout 60 --retries 10 requests PyYAML pydantic cryptography \
          && python -m tools.probe_claim ${API_URL:+--api-url '$API_URL'} $PHASE $*"
 REMOTE

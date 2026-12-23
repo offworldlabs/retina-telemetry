@@ -58,7 +58,8 @@ the point it does. Its job is to be the thing a node actually talks to.
 
 It is still deliberately *not* a simulator. Mender is a knob rather than a
 lookup, and the limiters' key-exhaustion bounds are omitted because a node
-cannot observe them.
+cannot observe them. It holds no node keys either, so the signature on a
+registration is recorded and not verified.
 """
 
 from __future__ import annotations
@@ -72,6 +73,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -775,6 +777,9 @@ class RecordedRequest:
     path: str
     endpoint: str | None
     body: Any
+    #: The body exactly as received, which is what a signature covers.
+    raw: bytes
+    headers: Message
     authorization: str | None
     at: datetime
 
@@ -963,14 +968,16 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ── plumbing ─────────────────────────────────────────────────────
 
-    def _read_body(self) -> Any:
+    def _read_body(self) -> tuple[bytes, Any]:
+        """The body as received, and parsed."""
         length = int(self.headers.get("Content-Length") or 0)
         if not length:
-            return None
+            return b"", None
+        raw = self.rfile.read(length)
         try:
-            return json.loads(self.rfile.read(length))
+            return raw, json.loads(raw)
         except ValueError:
-            return MALFORMED
+            return raw, MALFORMED
 
     def _send(
         self, status: int, body: dict[str, Any] | None = None, retry_after: int | None = None
@@ -1119,7 +1126,7 @@ class _Handler(BaseHTTPRequestHandler):
     # ── control channel ──────────────────────────────────────────────
 
     def _control(self) -> None:
-        body = self._read_body()
+        _, body = self._read_body()
         if body is MALFORMED or body is None:
             body = {}
 
@@ -1203,7 +1210,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._taxonomy(413, "too_large")
             return
 
-        body = self._read_body()
+        raw, body = self._read_body()
 
         with self.state.lock:
             self.state.requests.append(
@@ -1212,6 +1219,8 @@ class _Handler(BaseHTTPRequestHandler):
                     path=self.path,
                     endpoint=endpoint,
                     body=body,
+                    raw=raw,
+                    headers=self.headers,
                     authorization=self.headers.get("Authorization"),
                     at=datetime.now(UTC),
                 )
