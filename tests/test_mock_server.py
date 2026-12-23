@@ -587,7 +587,7 @@ def test_a_scripted_429_carries_retry_after(server):
 
 
 def test_a_scripted_403_can_repeat(server):
-    """Registration sits in 403 until an operator opens a reflash window, so
+    """Registration sits in 403 until a reflashed node's owner allows it, so
     the retry discipline has to survive a run of them."""
     server.enqueue("register", 403, retry_after=60, count=3)
 
