@@ -123,7 +123,7 @@ never gave any, and only stage 3 knows which happened.
 
 ## Required nulls
 
-Sixteen fields are *required and nullable* as of spec v1.6.1: the whole of
+Sixteen fields are *required and nullable* as of spec v1.8.0: the whole of
 ``NodeConfig``'s geometry (six coordinates, ``tx_callsign``, and both beam
 fields), ``HeartbeatRequest.config_version``, ``NodeHealth``'s four core
 values, and ``Track.hit`` and ``Track.adsb_hex``. The last two sit inside a

@@ -61,6 +61,23 @@ delay_tolerance_us
 born_t
 avg_snr
 
+# NodeConfig's hardware descriptors, optional since contract 1.7.0, and the
+# members of the enum behind `antenna_polarisation`. Nothing on a node collects
+# them, so none is sent. Listed rather than deleted because models.py is
+# generated and is not ours to prune.
+sdr_model
+gain_reduction_db
+lna_state
+antenna_model
+antenna_gain_dbi
+antenna_polarisation
+horizontal
+vertical
+circular
+feedline_loss_db
+local_adsb_receiver
+notch_filters
+
 # DetectionFrame.adsb_hex, deprecated by contract 1.5.0 and no longer sent:
 # `adsb` names the aircraft as well as placing it, so sending both put every
 # match on the wire twice. The field stays in the generated model because the

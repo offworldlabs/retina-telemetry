@@ -123,7 +123,7 @@ docker run -d --name retina-stalled --network host --pull missing \
   -v "$REMOTE_DIR/app:/app:ro" -v "$SCRATCH:/scratch" -v /data/mender:/data/mender:ro \
   -v /data/retina-gui:/data/retina-gui:ro \
   -w /app "$IMAGE" \
-  sh -c "pip install --quiet --no-cache-dir --timeout 60 --retries 10 requests PyYAML pydantic \
+  sh -c "pip install --quiet --no-cache-dir --timeout 60 --retries 10 requests PyYAML pydantic cryptography \
          && python -m retina_telemetry" >/dev/null
 
 say_state () { python3 -c "

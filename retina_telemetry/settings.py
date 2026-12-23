@@ -17,7 +17,11 @@ from retina_telemetry.collect.claim import DEFAULT_CLAIM_PATH
 from retina_telemetry.collect.consent import DEFAULT_CONSENT_PATH
 from retina_telemetry.collect.contact import DEFAULT_CONTACT_PATH
 from retina_telemetry.collect.host import DEFAULT_DISK_PATH
-from retina_telemetry.collect.identity import DEFAULT_DEVICE_TYPE_PATH, DEFAULT_NODE_ID_PATH
+from retina_telemetry.collect.identity import (
+    DEFAULT_DEVICE_KEY_PATH,
+    DEFAULT_DEVICE_TYPE_PATH,
+    DEFAULT_NODE_ID_PATH,
+)
 from retina_telemetry.collect.node_config import DEFAULT_CONFIG_PATH
 from retina_telemetry.collect.tracker import DEFAULT_BASE_URL as TRACKER_URL
 from retina_telemetry.collect.wizard import DEFAULT_WIZARD_FLAG_PATH
@@ -48,6 +52,10 @@ class Settings:
     node_id_path: Path = field(default_factory=lambda: _path("NODE_ID_PATH", DEFAULT_NODE_ID_PATH))
     device_type_path: Path = field(
         default_factory=lambda: _path("DEVICE_TYPE_PATH", DEFAULT_DEVICE_TYPE_PATH)
+    )
+    #: Signs the registration. Without a usable key it goes out unsigned.
+    device_key_path: Path = field(
+        default_factory=lambda: _path("DEVICE_KEY_PATH", DEFAULT_DEVICE_KEY_PATH)
     )
     consent_path: Path = field(default_factory=lambda: _path("CONSENT_PATH", DEFAULT_CONSENT_PATH))
     #: Optional throughout, and an absent file is a complete answer.

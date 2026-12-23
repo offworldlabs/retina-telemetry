@@ -1,8 +1,17 @@
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
+from cryptography.hazmat.primitives.serialization import (
+    BestAvailableEncryption,
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+)
 
 from retina_telemetry.collect.identity import (
+    DeviceKeyUnavailable,
     IdentityUnavailable,
     read_board_model,
+    read_device_key,
     read_node_id,
 )
 
@@ -98,3 +107,33 @@ def test_never_returns_a_default(tmp_path):
         except IdentityUnavailable:
             continue
         assert result == contents.strip(), "a value appeared that was not in the file"
+
+
+def pem(key, encryption=NoEncryption()):
+    return key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, encryption)
+
+
+def test_an_unusable_device_key_raises_and_is_never_quoted(tmp_path):
+    """The message reaches errors[] and so the server: it names the file and
+    the problem, and repeats nothing from inside."""
+    path = tmp_path / "mender-agent.pem"
+    for contents, problem in (
+        (None, "does not exist"),
+        (
+            b"-----BEGIN PRIVATE KEY-----\nZ2FyYmFnZQ==\n-----END PRIVATE KEY-----",
+            "not a private key",
+        ),
+        (b"x" * 20_000, "too large"),
+        (pem(ed25519.Ed25519PrivateKey.generate(), BestAvailableEncryption(b"pw")), "encrypted"),
+        (pem(ec.generate_private_key(ec.SECP384R1())), "EC on secp384r1"),
+        (pem(rsa.generate_private_key(65537, 1024)), "RSA of 1024 bits"),
+        (pem(ed448.Ed448PrivateKey.generate()), "Ed448"),
+    ):
+        if contents is not None:
+            path.write_bytes(contents)
+        with pytest.raises(DeviceKeyUnavailable) as raised:
+            read_device_key(path)
+
+        message = str(raised.value)
+        assert message.startswith(str(path)) and problem in message
+        assert not any(line in message for line in (contents or b"").decode().splitlines())

@@ -7,18 +7,22 @@ them the ones that catch a payload the pieces each considered fine.
 import contextlib
 import dataclasses
 import json
+import re
 import threading
 import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
 import yaml
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from retina_telemetry.__main__ import CLAIM_ASK_FRESH_FOR_S, Service
 from retina_telemetry.collect.tracker import TrackerFrame, TrackRaw
 from retina_telemetry.comms.lifecycle import NodeState
 from retina_telemetry.settings import Settings
+from tests.collect.test_identity import pem
 from tests.collect.test_node_config import DEFAULTS
+from tests.comms.test_lifecycle import signed
 from tests.conftest import CONSENT_FILE as CONSENT
 from tests.fakes.blah2_api import frame
 from tools.mock_server import MockServer
@@ -53,6 +57,7 @@ def settings_for(node, server, **overrides):
         status_path=node / "status.json",
         node_id_path=node / "node_id",
         device_type_path=node / "device_type",
+        device_key_path=node / "mender-agent.pem",
         consent_path=node / "consent.json",
         contact_path=node / "contact.json",
         claim_path=node / "claim.json",
@@ -128,6 +133,54 @@ def test_a_restart_reuses_the_token_without_re_registering(node, server):
 
     assert len(server.received("register")) == registrations
     assert second.state.snapshot().registered
+
+
+def test_a_registration_is_signed_with_the_device_key(node, server):
+    key = Ed25519PrivateKey.generate()
+    (node / "mender-agent.pem").write_bytes(pem(key))
+    service = Service(settings_for(node, server))
+
+    run_briefly(service, until=lambda: service.state.snapshot().registered)
+
+    [sent] = server.received("register")
+    timestamp = sent.headers.get("Retina-Node-Timestamp", "")
+    assert re.fullmatch(r"[0-9]{1,12}", timestamp)
+    assert abs(int(timestamp) - time.time()) < 60
+    key.public_key().verify(*signed(sent))
+
+
+def test_the_device_key_is_read_again_for_each_attempt(node, server, monkeypatch):
+    """So a key that was replaced takes effect without a restart."""
+    keys = [Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()]
+    (node / "mender-agent.pem").write_bytes(pem(keys[0]))
+    server.enqueue("register", 403, retry_after=0)
+    service = Service(settings_for(node, server))
+    delay = service.registrar.delay_before_retry
+
+    def replace_the_key(outcome):
+        (node / "mender-agent.pem").write_bytes(pem(keys[1]))
+        return delay(outcome)
+
+    monkeypatch.setattr(service.registrar, "delay_before_retry", replace_the_key)
+    run_briefly(service, until=lambda: service.state.snapshot().registered)
+
+    for key, sent in zip(keys, server.received("register"), strict=True):
+        key.public_key().verify(*signed(sent))
+
+
+@pytest.mark.parametrize("contents", [None, "not a key"])
+def test_a_node_without_a_usable_device_key_registers_unsigned(node, server, contents):
+    if contents:
+        (node / "mender-agent.pem").write_text(contents)
+    service = Service(settings_for(node, server))
+
+    run_briefly(service, until=lambda: server.received("heartbeat"))
+
+    assert service.state.snapshot().registered
+    [sent] = server.received("register")
+    assert "Retina-Node-Timestamp" not in sent.headers
+    assert "Retina-Node-Signature" not in sent.headers
+    assert any("device key" in e for e in server.received("heartbeat")[0].body["errors"])
 
 
 # ── the status document ──────────────────────────────────────────────

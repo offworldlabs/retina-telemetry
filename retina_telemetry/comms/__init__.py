@@ -6,6 +6,7 @@ has leaked. Payloads arrive already built by ``wire/`` and are sent as-is.
 
     3a  client.py, levels.py     the machinery, shared by all four endpoints
     3b  lifecycle.py             the state machine and registration gating
+        signature.py             what a registration is signed over
     3c  reliable.py, stream.py   the two traffic disciplines
 
 The split between ``client`` and ``levels`` is the one worth understanding.

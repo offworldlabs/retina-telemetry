@@ -79,6 +79,16 @@ class NodeClaimRequest(BaseModel):
     ]
 
 
+class GainReductionDbItem(RootModel[float]):
+    root: Annotated[float, Field(ge=0.0, le=100.0)]
+
+
+class AntennaPolarisation(Enum):
+    horizontal = "horizontal"
+    vertical = "vertical"
+    circular = "circular"
+
+
 class NodeConfig(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -98,6 +108,36 @@ class NodeConfig(BaseModel):
     tx_callsign: Annotated[str | None, Field(max_length=32, min_length=1)]
     beam_width_deg: Annotated[float | None, Field(gt=0.0, le=360.0)]
     beam_azimuth_deg: Annotated[float | None, Field(ge=0.0, lt=360.0)]
+    sdr_model: Annotated[str | None, Field(max_length=64, min_length=1)] = None
+    gain_reduction_db: Annotated[
+        list[GainReductionDbItem] | None,
+        Field(
+            description="The SDR's gain reduction in dB, as `[reference, surveillance]`.",
+            max_length=2,
+            min_length=2,
+        ),
+    ] = None
+    lna_state: Annotated[
+        int | None,
+        Field(
+            description="The SDR's LNA state register, whose meaning depends on `sdr_model`.",
+            ge=0,
+            le=255,
+        ),
+    ] = None
+    antenna_model: Annotated[str | None, Field(max_length=64, min_length=1)] = None
+    antenna_gain_dbi: Annotated[float | None, Field(ge=-20.0, le=40.0)] = None
+    antenna_polarisation: AntennaPolarisation | None = None
+    feedline_loss_db: Annotated[float | None, Field(ge=0.0, le=30.0)] = None
+    local_adsb_receiver: bool | None = None
+    notch_filters: Annotated[
+        list[bool] | None,
+        Field(
+            description="Whether each notch filter is on, as `[dab, rf]`.",
+            max_length=2,
+            min_length=2,
+        ),
+    ] = None
 
 
 class NodeContact(BaseModel):
