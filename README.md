@@ -26,6 +26,32 @@ One thing blocks a real deployment, and it is not in this repo: **nothing on a n
 persists the three consent records**, so no node can register. That is retina-gui's
 work. See `CLAUDE.md`.
 
+## On a desktop
+
+A desktop node (macOS, Linux, Windows) has no Mender. Its owner links it to an account by
+confirming a short code on the website, and the server creates its id. The
+RETINA Node app sets what this service needs;
+[retina-node](https://github.com/offworldlabs/retina-node)'s `DESKTOP.md` covers running
+it by hand on Linux.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `RETINA_PLATFORM` | `desktop` turns desktop behaviour on | unset, a Pi |
+| `RETINA_MACHINE_ID` | hashed identity of the computer, 64 hex characters. Nothing is sent without it | unset |
+| `DEVICE_TYPE` | such as `desktop-macos-arm64` | unset |
+| `RETINA_DESKTOP_VERSION` | the app's version | unset |
+| `IDENTITY_PATH` | `identity.json`; `link.json` and `node_id` go in the same folder | `/data/retina-telemetry/identity.json` |
+| `LINK_REQUEST_PATH` | where retina-gui asks for a code | `/data/retina-gui/link-request.json` |
+| `LINK_POLL_S` | how often, in seconds, that ask is read and the link moved on | `1.0` |
+
+| File | What it is |
+|---|---|
+| `identity.json` (0600) | the node id and token, tied to the computer they were issued to |
+| `link.json` (0600) | the request still open, so a restart goes on with the same code |
+| `node_id` (0644) | the id alone, for the rest of the stack |
+| `status.json` (0644) | the status document, with a `link` block on a desktop |
+| `link-request.json` (0644) | written by retina-gui when the owner asks for a code |
+
 ## Documents
 
 - [`docs/node-ingest-v1.yml`](docs/node-ingest-v1.yml) — the server contract (read-only input)
