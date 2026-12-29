@@ -82,6 +82,9 @@ import pydantic
 from retina_telemetry.wire.models import (
     DetectionFrame,
     HeartbeatRequest,
+    LinkPollRequest,
+    LinkRegisterRequest,
+    LinkStartRequest,
     RegisterRequest,
 )
 
@@ -107,6 +110,9 @@ BODY_CAPS = {
     # body at all.
     "claim": 2 * 1024,
     "claim_resend": 2 * 1024,
+    "link": 2 * 1024,
+    "link_poll": 2 * 1024,
+    "link_register": 8 * 1024,
 }
 MAX_BODY_BYTES = 64 * 1024
 
@@ -129,6 +135,13 @@ class _RegisterEnvelope(RegisterRequest):
     config: dict[str, Any]
 
 
+class _LinkRegisterEnvelope(LinkRegisterRequest):
+    """``LinkRegisterRequest`` with ``config`` untyped, for the reason
+    :class:`_RegisterEnvelope` gives."""
+
+    config: dict[str, Any]
+
+
 #: Endpoint name → (method, path, request model). ``None`` for config: the
 #: server reads that body by hand rather than declaring it on the signature,
 #: so that a body-shaped refusal cannot precede the 401.
@@ -145,7 +158,15 @@ ENDPOINTS: dict[str, tuple[str, str, type[pydantic.BaseModel] | None]] = {
     "claim_read": ("GET", f"{BASE_PATH}/nodes/claim", None),
     "claim": ("PUT", f"{BASE_PATH}/nodes/claim", None),
     "claim_resend": ("POST", f"{BASE_PATH}/nodes/claim/resend", None),
+    # Linking a desktop, which is off until a test or the control channel turns
+    # it on. Read by hand because it is a 404 until then, whatever was sent.
+    "link": ("POST", f"{BASE_PATH}/nodes/link", None),
+    "link_poll": ("POST", f"{BASE_PATH}/nodes/link/poll", None),
+    "link_register": ("POST", f"{BASE_PATH}/nodes/link/register", None),
 }
+
+#: How long an approval waits for the computer to register.
+LINK_APPROVED_S = 24 * 3600
 
 
 # ── the refusal taxonomy, from services/node_refusals.py ──────────────
@@ -877,6 +898,23 @@ class NodeRecord:
 
 
 @dataclass
+class LinkRequest:
+    """One computer asking to be linked, from its code to its registration."""
+
+    machine_id: str
+    user_code: str
+    interval: int
+    #: By :attr:`State.clock`, both.
+    polled_at: float
+    expires_at: float
+    #: "pending", "approved", "denied", "registered", and "spent" once the
+    #: token it got has been used.
+    state: str = "pending"
+    node_id: str | None = None
+    token: str | None = None
+
+
+@dataclass
 class State:
     """Everything the mock knows. Guarded by :attr:`lock`."""
 
@@ -912,6 +950,18 @@ class State:
     #: straddling rise with it, and the test fails having found nothing wrong.
     clock: Any = time.monotonic
 
+    #: Whether desktops may be linked at all, and the two numbers a computer is
+    #: told when it asks.
+    linking: bool = False
+    link_interval: int = 5
+    link_expires_in: int = 900
+    #: Device code → request.
+    links: dict[str, LinkRequest] = field(default_factory=dict)
+    #: The computer each desktop node runs on, node_id → machine id.
+    machines: dict[str, str] = field(default_factory=dict)
+    #: Endpoint → how many more of its answers get lost on the way.
+    lost: dict[str, int] = field(default_factory=dict)
+
     registration_limiter: RegistrationRateLimiter = field(init=False)
     token_limiter: TokenRateLimiter = field(init=False)
 
@@ -927,6 +977,10 @@ class State:
             self.nodes.clear()
             self.tokens.clear()
             self.mender = "accepted"
+            self.linking, self.link_interval, self.link_expires_in = False, 5, 900
+            self.links.clear()
+            self.machines.clear()
+            self.lost.clear()
         self.registration_limiter.reset()
         self.token_limiter.reset()
 
@@ -939,6 +993,17 @@ class State:
         rest of the fleet out.
         """
         return next(iter(self.nodes.values()), None)
+
+    def answer_link(self, answer: str) -> None:
+        """Approve or deny the newest request that is waiting, as its owner would."""
+        with self.lock:
+            now = self.clock()
+            for request in reversed(self.links.values()):
+                if request.state == "pending" and request.expires_at > now:
+                    request.state = answer
+                    if answer == "approved":
+                        request.expires_at = now + LINK_APPROVED_S
+                    return
 
 
 def _now() -> str:
@@ -955,6 +1020,9 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     state: State  # injected by MockServer
+    #: This request's answer never arrives. The connection ends with it, so
+    #: this is never carried over to another one.
+    _lost = False
 
     def setup(self) -> None:
         # Called once per accepted connection rather than per request.
@@ -982,6 +1050,9 @@ class _Handler(BaseHTTPRequestHandler):
     def _send(
         self, status: int, body: dict[str, Any] | None = None, retry_after: int | None = None
     ) -> None:
+        if self._lost:
+            self.close_connection = True
+            return
         # default=str mirrors FastAPI's jsonable_encoder, which is what lets a
         # 422 carry the offending `input` however exotic it was.
         encoded = json.dumps(body or {}, default=str).encode()
@@ -1192,6 +1263,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True})
             return
 
+        if self.path == "/_control/link":
+            with self.state.lock:
+                self.state.linking = bool(body.get("enabled", self.state.linking))
+                self.state.link_interval = int(body.get("interval", self.state.link_interval))
+                self.state.link_expires_in = int(body.get("expires_in", self.state.link_expires_in))
+                if body.get("revoke"):
+                    self.state.tokens.clear()
+            if "answer" in body:
+                self.state.answer_link(str(body["answer"]))
+            self._send(200, {"ok": True})
+            return
+
         self._taxonomy(404, "not_found")
 
     # ── the four endpoints ───────────────────────────────────────────
@@ -1227,6 +1310,9 @@ class _Handler(BaseHTTPRequestHandler):
             )
             scripted = self.state.scripted.get(endpoint or "", [])
             queued = scripted.pop(0) if scripted else None
+            if self.state.lost.get(endpoint or "", 0) > 0:
+                self.state.lost[endpoint or ""] -= 1
+                self._lost = True
 
         if endpoint is None:
             self._taxonomy(404, "not_found")
@@ -1256,12 +1342,23 @@ class _Handler(BaseHTTPRequestHandler):
         with self.state.lock:
             node_id = self.state.tokens.get(token) if token else None
             node = self.state.nodes.get(node_id) if node_id else None
+            machine = self.state.machines.get(node_id) if node_id else None
         if node is None:
             if taxonomy:
                 self._taxonomy(401, "unauthorized")
             else:
                 self._send(401, {"detail": "unauthorized"})
             return None
+        if machine is not None:
+            # A desktop's token works on its own computer only. It stays alive,
+            # so a copy elsewhere takes nothing from the original.
+            if self.headers.get("Retina-Machine-Id") != machine:
+                self._taxonomy(403, "wrong_machine")
+                return None
+            with self.state.lock:
+                for request in self.state.links.values():
+                    if request.token == token:
+                        request.state = "spent"
         return node
 
     def _register(self, body: Any) -> None:
@@ -1530,6 +1627,132 @@ class _Handler(BaseHTTPRequestHandler):
                 node.claim_state = "pending"
             self._send(200, node.claim_response())
 
+    # ── linking a desktop ────────────────────────────────────────────
+
+    def _link_body(self, model: type[pydantic.BaseModel], body: Any) -> Any:
+        """The request, or None when it has been answered: 404 while linking is
+        off, whatever was sent, and 400 naming the field for a body that fails
+        the schema."""
+        if not self.state.linking:
+            self._taxonomy(404, "not_found")
+            return None
+        try:
+            return model.model_validate(body)
+        except pydantic.ValidationError as exc:
+            field_name = ".".join(str(part) for part in exc.errors()[0]["loc"])
+            self._taxonomy(400, "invalid_body", field_name or "body")
+            return None
+
+    def _link(self, body: Any) -> None:
+        """``POST /v1/nodes/link``. Answers the two codes of a new request."""
+        asked = self._link_body(LinkStartRequest, body)
+        if asked is None:
+            return
+        device_code = secrets.token_urlsafe(32)
+        letters = "".join(secrets.choice("BCDFGHJKLMNPQRSTVWXZ") for _ in range(8))
+        user_code = f"{letters[:4]}-{letters[4:]}"
+        with self.state.lock:
+            now = self.state.clock()
+            interval, expires_in = self.state.link_interval, self.state.link_expires_in
+            self.state.links[device_code] = LinkRequest(
+                machine_id=asked.machine_id,
+                user_code=user_code,
+                interval=interval,
+                polled_at=now,
+                expires_at=now + expires_in,
+            )
+        self._send(
+            200,
+            {
+                "device_code": device_code,
+                "user_code": user_code,
+                "verification_uri": "https://example.com/link",
+                "verification_uri_complete": f"https://example.com/link/{user_code}",
+                "expires_in": expires_in,
+                "interval": interval,
+            },
+        )
+
+    def _link_poll(self, body: Any) -> None:
+        """``POST /v1/nodes/link/poll``. Too soon is ``slow_down``, and raises
+        the interval for good (RFC 8628, 3.5)."""
+        asked = self._link_body(LinkPollRequest, body)
+        if asked is None:
+            return
+        with self.state.lock:
+            now = self.state.clock()
+            request = self.state.links.get(asked.device_code)
+            if request is None or request.state == "spent" or request.expires_at <= now:
+                self._send(200, {"status": "expired", "interval": self.state.link_interval})
+                return
+            status = "approved" if request.state == "registered" else request.state
+            if now - request.polled_at < request.interval:
+                status = "slow_down"
+                request.interval += 5
+            request.polled_at = now
+            self._send(200, {"status": status, "interval": request.interval})
+
+    def _link_register(self, body: Any) -> None:
+        """``POST /v1/nodes/link/register``. The same code gives the same node
+        and a new token, until a token it gave has been used. A computer that
+        was a node before gets that node back."""
+        asked = self._link_body(_LinkRegisterEnvelope, body)
+        if asked is None:
+            return
+        with self.state.lock:
+            request = self.state.links.get(asked.device_code)
+            if (
+                request is None
+                or request.state not in ("approved", "registered")
+                or request.expires_at <= self.state.clock()
+                or request.machine_id != asked.machine_id
+            ):
+                self._taxonomy(403, "link_invalid")
+                return
+            try:
+                config = validate_config(asked.config)
+            except ConfigInvalid as exc:
+                self._taxonomy(400, "invalid_config", exc.field)
+                return
+
+            known = {machine: node_id for node_id, machine in self.state.machines.items()}
+            node_id = request.node_id or known.get(asked.machine_id) or f"dsk{secrets.token_hex(4)}"
+            node = self.state.nodes.get(node_id)
+            if node is None:
+                node = NodeRecord(
+                    node_id=node_id,
+                    node_ref=self.state.node_ref,
+                    board_model=asked.board_model,
+                    # The account that approved it, so there is nothing to claim.
+                    claim_state="owned",
+                )
+                self.state.nodes[node_id] = node
+            self.state.machines[node_id] = asked.machine_id
+            for earlier, owner in list(self.state.tokens.items()):
+                if owner == node_id:
+                    del self.state.tokens[earlier]
+            token = f"tok_{secrets.token_urlsafe(24)}"
+            self.state.tokens[token] = node_id
+            request.state, request.node_id, request.token = "registered", node_id, token
+            self._send(
+                200,
+                {
+                    "node_id": node_id,
+                    "token": token,
+                    "node_ref": node.node_ref,
+                    "config_version": node.upsert_config(config),
+                    "server_time": _now(),
+                },
+            )
+
+
+def _knob(name: str) -> Any:
+    """A field of :class:`State` that a test sets on the server itself."""
+    return property(
+        lambda self: getattr(self.state, name),
+        lambda self, value: setattr(self.state, name, value),
+    )
+
 
 class MockServer:
     """The mock, as a context manager. Binds port 0 unless told otherwise.
@@ -1537,6 +1760,10 @@ class MockServer:
     ``clock`` is handed to the rate limiters; see :attr:`State.clock` for why a
     test that asserts on a refusal wants to freeze it.
     """
+
+    linking = _knob("linking")
+    link_interval = _knob("link_interval")
+    link_expires_in = _knob("link_expires_in")
 
     def __init__(self, port: int = 0, verbose: bool = False, clock: Any = time.monotonic) -> None:
         self.state = State(clock=clock)
@@ -1610,6 +1837,24 @@ class MockServer:
                 node.configs.setdefault(version, {})
                 node.active_config_version = version
 
+    def answer_link(self, answer: str) -> None:
+        """Approve or deny the newest waiting request: "approved" or "denied"."""
+        self.state.answer_link(answer)
+
+    def revoke_tokens(self) -> None:
+        """Revoke every token, as unlinking a node or deleting an account does."""
+        with self.state.lock:
+            self.state.tokens.clear()
+
+    def lose_answers(self, endpoint: str, count: int = 1) -> None:
+        """Handle the next requests as usual, then hang up without answering.
+
+        Not the same as a server that is down: what was asked for happened,
+        and only the node doesn't know.
+        """
+        with self.state.lock:
+            self.state.lost[endpoint] = count
+
     def received(self, endpoint: str) -> list[RecordedRequest]:
         return [r for r in self.requests if r.endpoint == endpoint]
 
@@ -1656,7 +1901,9 @@ def main() -> None:
 
     server = MockServer(port=args.port, verbose=not args.quiet)
     print(f"mock ingest on {server.url}")
-    print("  control:  POST /_control/reset | /_control/enqueue | /_control/levels")
+    print(
+        "  control:  POST /_control/reset | /_control/enqueue | /_control/levels | /_control/link"
+    )
     print("            GET  /_control/requests | /_control/state")
     try:
         server.start()

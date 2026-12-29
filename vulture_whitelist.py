@@ -124,6 +124,15 @@ ClaimResponse
 unclaimed
 pending
 owned
+# The three link responses, and the answers a poll can get. comms/link.py reads
+# them as the JSON the server sent, so neither the classes nor the members are
+# named.
+LinkStartResponse
+LinkPollResponse
+LinkRegisterResponse
+slow_down
+denied
+expired
 
 # read by socketserver.ThreadingMixIn
 #   tools/mock_server.py:392
@@ -140,6 +149,12 @@ _.do_PUT
 # read by BaseHTTPRequestHandler to set the HTTP version
 #   tools/mock_server.py:142
 protocol_version
+# read by BaseHTTPRequestHandler after each request, to hang up
+_.close_connection
+
+# Identity.linked_at: written to identity.json with the rest of the record, for
+# whoever looks at the file. Nothing here reads it back by name.
+linked_at
 
 # _Handler dispatches endpoint handlers by name at mock_server.py:438 —
 #   getattr(self, f"_{endpoint}")(body)
@@ -158,3 +173,7 @@ _._register
 # vulture matches on the bare name, so listing it would whitelist that too.
 _._claim_read
 _._claim_resend
+# The three that link a desktop.
+_._link
+_._link_poll
+_._link_register

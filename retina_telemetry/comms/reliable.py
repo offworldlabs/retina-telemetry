@@ -58,24 +58,27 @@ def send_until_delivered(
             a failure that repeating cannot fix.
 
     Returns:
-        The last outcome, or ``None`` if the factory declined or we were asked
-        to stop before the first attempt.
+        The last outcome, or ``None`` if the factory declined, we were asked
+        to stop before the first attempt, or ``token`` is no longer the one in
+        use: nothing said with it, or in answer to it, counts any more.
     """
     backoff = backoff or Backoff()
     attempts = 0
 
-    while not stop.is_set():
+    while not stop.is_set() and state.is_current(token):
         payload = payload_factory()
         if payload is None:
             return None
 
         outcome = client.request(method, path, payload, token=token)
         attempts += 1
+        if not state.is_current(token):
+            break
 
         # Applied on every outcome, including failures: a 409 or a 401 is
         # exactly the sort of thing that must reach state, and a body carrying
         # no levels applies none.
-        apply_response(outcome, state)
+        apply_response(outcome, state, token)
 
         if outcome.ok:
             backoff.reset()

@@ -55,10 +55,11 @@ SCHEMA = 1
 
 
 class StatusWriter:
-    """Writes the status document. One instance, called from one thread.
+    """Writes the status document. One instance, one call at a time.
 
-    Kept to a single writer so there is no locking here: every value it needs
-    already comes from something that is itself thread-safe.
+    There is no locking here: every value it needs already comes from something
+    that is itself thread-safe, and ``Service.write_status`` holds a lock
+    because several loops call it and they share one temporary file.
     """
 
     def __init__(self, path: Path | str = DEFAULT_STATUS_PATH) -> None:
@@ -72,6 +73,7 @@ class StatusWriter:
         node_id: str | None = None,
         detail: str | None = None,
         errors: list[str] | None = None,
+        link: dict[str, Any] | None = None,
     ) -> None:
         """Write the current state.
 
@@ -86,6 +88,8 @@ class StatusWriter:
                 itself the most important thing this document ever says.
             detail: why, in a sentence, when ``state`` alone is not enough.
             errors: the bounded accumulator's current contents.
+            link: where the linking of this computer to its owner stands. The
+                key is there only on a desktop, where it is always given.
         """
         document: dict[str, Any] = {
             "schema": SCHEMA,
@@ -96,6 +100,8 @@ class StatusWriter:
             "errors": errors or [],
             **snapshot.redacted(),
         }
+        if link is not None:
+            document["link"] = link
 
         self._write_atomically(json.dumps(document, indent=2, sort_keys=True))
 
