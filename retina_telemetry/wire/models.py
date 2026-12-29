@@ -66,6 +66,56 @@ class Error(RootModel[str]):
     root: Annotated[str, Field(max_length=512)]
 
 
+class LinkPollRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    device_code: Annotated[str, Field(max_length=128, title="Device Code")]
+
+
+class Status(StrEnum):
+    pending = "pending"
+    slow_down = "slow_down"
+    approved = "approved"
+    denied = "denied"
+    expired = "expired"
+
+
+class LinkPollResponse(BaseModel):
+    status: Annotated[Status, Field(title="Status")]
+    interval: Annotated[int, Field(ge=1, title="Interval")]
+
+
+class LinkRegisterResponse(BaseModel):
+    token: Annotated[str, Field(max_length=128, min_length=32, title="Token")]
+    node_ref: Annotated[str, Field(pattern="^(nde|sim)[0-9a-z]{12}$", title="Node Ref")]
+    config_version: Annotated[int, Field(ge=1, title="Config Version")]
+    server_time: Annotated[AwareDatetime, Field(title="Server Time")]
+    node_id: Annotated[str, Field(pattern="^dsk[0-9a-f]{8}$", title="Node Id")]
+
+
+class LinkStartRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    machine_id: Annotated[str, Field(pattern="^[0-9a-f]{64}$", title="Machine Id")]
+    device_type: Annotated[
+        str, Field(pattern="^desktop-(macos|linux|windows)-(arm64|amd64)$", title="Device Type")
+    ]
+    app_version: Annotated[
+        str | None, Field(pattern="^[0-9A-Za-z.+_-]{1,32}$", title="App Version")
+    ] = None
+
+
+class LinkStartResponse(BaseModel):
+    device_code: Annotated[str, Field(max_length=128, min_length=32, title="Device Code")]
+    user_code: Annotated[str, Field(max_length=32, title="User Code")]
+    verification_uri: Annotated[str, Field(title="Verification Uri")]
+    verification_uri_complete: Annotated[str, Field(title="Verification Uri Complete")]
+    expires_in: Annotated[int, Field(ge=1, title="Expires In")]
+    interval: Annotated[int, Field(ge=1, title="Interval")]
+
+
 class NodeClaimRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -271,6 +321,25 @@ class HeartbeatResponse(BaseModel):
     claim_state: ClaimState
     claim_email: Annotated[str | None, Field(title="Claim Email")]
     claim_undeliverable: Annotated[bool, Field(title="Claim Undeliverable")]
+
+
+class LinkAgreements(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    licence: AcceptanceRecord
+    publication: PublicationChoice
+
+
+class LinkRegisterRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    device_code: Annotated[str, Field(max_length=128, title="Device Code")]
+    machine_id: Annotated[str, Field(pattern="^[0-9a-f]{64}$", title="Machine Id")]
+    board_model: Annotated[str, Field(max_length=64, title="Board Model")]
+    agreements: LinkAgreements
+    config: NodeConfig
 
 
 class RegisterRequest(BaseModel):
