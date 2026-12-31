@@ -10,7 +10,7 @@ from __future__ import annotations
 from retina_telemetry.comms.lifecycle import NodeState
 from retina_telemetry.comms.link import LinkView
 
-#: What the Configuration page calls the fields of the configuration, and names in
+#: What the node's Radar tab calls the fields of the configuration, and names in
 #: the same style for the two it doesn't show. The range follows from Maximum Delay.
 _SETTINGS = {
     "rx_lat": "Receiver Latitude",
@@ -30,21 +30,19 @@ _SETTINGS = {
     "beam_azimuth_deg": "Beam Azimuth",
 }
 
-SETTINGS_UNREADABLE = (
-    "The settings of this node can't be read. Save them again on the Configuration page."
-)
+SETTINGS_UNREADABLE = "The settings of this node can't be read. Save them again on the Radar tab."
 
 
 def setting_refused(name: str | None) -> str:
     """``name`` is the contract's name of the setting, or None when it isn't known."""
     if name is None:
         return (
-            "One of this node's settings isn't accepted. Correct it on the Configuration page "
+            "One of this node's settings isn't accepted. Correct it on the Radar tab "
             "and the settings are sent again by themselves."
         )
     return (
         f'The setting "{_SETTINGS.get(name, name)}" isn\'t accepted. Correct it on the '
-        "Configuration page and it is sent again by itself."
+        "Radar tab and it is sent again by itself."
     )
 
 
@@ -204,5 +202,5 @@ def _running(state: NodeState, *, located: bool) -> str | None:
         return sentence
     return (
         "This node has no receiver or transmitter position, so it sends data but nothing "
-        "can be placed on the map. Choose a tower on the Configuration page."
+        "can be placed on the map. Choose a tower on the Radar tab."
     )

@@ -130,8 +130,8 @@ def _refusal_detail(outcome: Outcome) -> str:
         named = f": {field}" if isinstance(field, str) and field else ""
         return (
             f"the server rejected this node's registration{named}. It names one field at a "
-            "time, so there may be more behind this one. Correct it on the Configuration "
-            "page; the node keeps trying and will register on its own once the value is "
+            "time, so there may be more behind this one. Correct it on the Radar "
+            "tab; the node keeps trying and will register on its own once the value is "
             "accepted."
         )
     if outcome.kind in (Kind.REFUSED, Kind.RATE_LIMITED):

@@ -852,7 +852,7 @@ def test_a_rejected_registration_names_the_field_in_the_detail(node, server):
     assert "tx_lat" in detail
     # Named page, not the app: this sentence is rendered by retina-gui itself,
     # so "fix it in retina-gui" is advice to somebody already looking at it.
-    assert "Configuration page" in detail
+    assert "Radar tab" in detail
 
 
 def test_a_refused_registration_says_so_from_the_first_refusal(node, server):
@@ -1322,7 +1322,7 @@ def test_an_approved_desktop_registers_once_its_setup_is_right(desktop, server, 
         shown = status(desktop)
         assert shown["detail"] == (
             'The setting "Receiver Latitude" isn\'t accepted. Correct it on the '
-            "Configuration page and it is sent again by itself."
+            "Radar tab and it is sent again by itself."
         )
         # retina-gui shows no detail beside `registering`.
         assert shown["state"] == "unregistered"
