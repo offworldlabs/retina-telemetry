@@ -4,7 +4,7 @@ The node-side telemetry uplink for the RETINA passive radar fleet. One container
 node, owning everything sent to the server: registration, detection streaming,
 heartbeat, config sync. Nothing else on the node talks to `api.retina.fm`.
 
-**Status: built, and implementing spec v1.8.0.** Tracks and ADS-B position tags
+**Status: built, and implementing spec v1.9.0.** Tracks and ADS-B position tags
 (1.5.0 and 1.6.0) were run against **production** on jonathan-node-1 on 2026-09-25,
 with the branch code mounted into both containers for about half an hour: every frame
 accepted, and every track's `hit` checked against the tracker's own record. Details in
@@ -38,7 +38,9 @@ nothing about the server, stage 2 is the only place that knows both.** A bistati
 in `comms/`, or an OpenAPI type in `collect/`, means the boundary has leaked.
 
 Package layout is `collect/` → `wire/` → `comms/`, with `state.py`, `status.py` and
-`errors.py` at the top level. Not `build/` — it is in `.gitignore`.
+`errors.py` at the top level. Not `build/` — it is in `.gitignore`. A desktop adds
+`linked.py` and `wording.py` at the top, and `collect/desktop.py`, `wire/link.py` and
+`comms/link.py` in the stages.
 
 Verified on a node by five scripts in `tools/`: `live-probe.sh` (stages 1 and 2),
 `live-service.sh` (the whole service; `TRACKS=synthetic` or `relay` runs a
@@ -61,13 +63,14 @@ All four live under `/data/retina-gui`, mounted read-only, and nothing in any of
 is ever synthesised here. **`telemetry-consent.json` and `setup-wizard-completed` gate
 registration**: a node missing either refuses to register and says which in its status
 document. `telemetry-contact.json` and `telemetry-claim.json` gate nothing and are
-optional throughout.
+optional throughout. A desktop's retina-gui writes one more, `link-request.json`.
 
 **`telemetry-consent.json`** carries the three records `RegisterRequest.agreements`
 needs: `licence`, `remote_management` and `publication`. `publication` is a privacy
 decision rather than a form field: it governs whether a dwelling's position reaches a
 public archive, and its `version` records which disclosure wording the owner saw. A
 missing record means the owner was not shown that text. Shipped in retina-gui v0.7.0.
+A desktop's record has `licence` and `publication` only.
 
 **`telemetry-contact.json`** carries the owner's contact details for
 `PUT /nodes/contact`: first name, last name, email, phone and a two-letter
@@ -133,11 +136,12 @@ Full detail and citations in `docs/data-sources.md`. The short version:
   seconds.
 - **Altitudes in node config are metres.** The spec wants feet (× 3.28084).
 - **`t` is the *end* of the capture window**, not the start or middle.
-- **`node_id` comes only from `/data/mender/node_id`.** Never derive it. retina-gui's
+- **On a Pi `node_id` comes only from `/data/mender/node_id`**, and on a desktop only
+  from the server, kept in `identity.json`. Never derive it. retina-gui's
   `get_node_id()` returns the string `'Unknown'` on failure — do not reuse it. The
   `network.node_id: "ret000000000"` in `retina-node/config/default.yml` is a
   placeholder that fails the spec's pattern; ignore it.
-- **A node signs its registration with its device key.** The signature goes in two
+- **A Pi signs its registration with its device key.** The signature goes in two
   headers, because the body refuses unknown fields, and covers the exact bytes sent. Its
   timestamp follows the server's clock. With no usable key the headers are left off and
   `errors` says why. See `docs/data-sources.md` §3.
@@ -226,7 +230,7 @@ Full detail and citations in `docs/data-sources.md`. The short version:
   absence, so dropping the key produces a payload it rejects. `to_wire` also applies
   `mode="json"`, which is load-bearing: without it the acceptance timestamps stay as
   `datetime` objects and `json.dumps` refuses the registration payload outright.
-  **Sixteen fields are required-and-nullable in v1.8.0** (two inside `Track`, which is
+  **Sixteen fields are required-and-nullable in v1.9.0** (two inside `Track`, which is
   why `to_wire`'s rule reaches into lists), so payloads go out through
   `wire.to_wire`, never `model_dump(exclude_none=True)` directly.
   `tests/wire/test_serialise.py` pins the inventory by name and fails if the spec grows
@@ -248,6 +252,75 @@ Full detail and citations in `docs/data-sources.md`. The short version:
 - **Owl runs `dopplerMin/Max: ±1000`, not the standard ±200.** Five times the Doppler
   bins per CPI, so its frame rate (0.6–0.9 Hz measured) is slower than a standard node's
   and is **not** a fleet figure. Do not quote it as one.
+
+## A desktop is linked by a code
+
+A desktop (macOS, Linux, Windows) runs the same service with no Mender, so it has no
+`/data/mender` and no device key. Its owner confirms a short code on the website and the
+server makes the id, `dsk` and eight hex digits. `RETINA_PLATFORM` set to exactly
+`desktop` turns this on (`Settings.desktop`, read once in `Service.__init__`). **Without
+it nothing changes on a Pi**: the same classes, threads, requests, logs and status bytes.
+Shared code only gains optional arguments, or hooks whose base version does nothing.
+
+`wire/link.py` builds the two bodies a desktop sends to be linked. `tools/mock_server.py`
+serves the link endpoints only while its `linking` switch is on.
+
+| File | Mode | Written by | What it holds |
+|---|---|---|---|
+| `/data/retina-telemetry/identity.json` | 0600 | this service | `node_id`, `token`, `node_ref`, `machine_id`, `linked_at`, `revoked` |
+| `/data/retina-telemetry/link.json` | 0600 | this service | the last ask handled and the open request, device code included |
+| `/data/retina-telemetry/node_id` | 0644 | this service | the id on one line, while `identity.json` holds one |
+| `/data/retina-telemetry/status.json` | 0644 | this service | as on a Pi, plus `link` |
+| `/data/retina-gui/link-request.json` | 0644 | retina-gui | `requested_at`: the owner asked for a code |
+
+`link.state` in the status document:
+
+| State | Meaning |
+|---|---|
+| `unlinked` | no node on this computer, nothing asked |
+| `starting` | asked, no code yet |
+| `waiting` | the code is live |
+| `approved` | the owner said yes; registering, or waiting for the setup to be finished |
+| `linked` | has an id and a token it may use |
+| `denied`, `expired` | needs a new ask |
+| `link_again` | the token was refused (unlinked, replaced, account deleted, a copy ran on another computer): nothing is sent |
+| `other_computer` | the folder was registered on another computer: nothing is sent, the identity is kept |
+| `unavailable` | `server_off` (the server answers 404) or `no_machine_id` |
+| `refused` | `desktop_limit` or `config` (`detail` names the setting); approval kept, resent every 5 minutes (full) or on a config change |
+
+Easy to get wrong:
+
+- **The token is in memory only while it may be used**: there is an identity, it was
+  made on this machine, and it is not revoked. Otherwise the snapshot has no token and
+  every loop falls silent by the rules it already has. So a revoked desktop sends no
+  heartbeat either, unlike a Pi.
+- **Every request with a token carries `Retina-Machine-Id`**, and a 403 `wrong_machine`
+  is as final as a 401.
+- **The ask is saved before the request goes out**, as `starting`: a crash in between
+  starts again for the same ask, and a restart after the answer never repeats it. A new
+  ask is one whose text differs, because clocks jump.
+- **An answer to an earlier token says nothing about the present one.** A config PUT
+  retries for minutes and the owner can link again meanwhile. A late 401 or 409 for the
+  old token must not touch the new identity, and the retry stops.
+- **This computer's clock does not settle whether a code is still good.** Past its
+  lifetime it reads `expired`, but it is polled until the server answers or a new ask
+  comes, so an approval given just before the network went is not lost.
+- **An approval is kept through a cut**, and while the account is full or the
+  configuration is refused. It is saved, and registration repeats with the same device
+  code until it lands. The server ends it only with `link_invalid` or a 404, the owner
+  only by asking again while it reads `refused` (not while it reads `approved`). A refused
+  ask for a code reads `config` too but holds no approval, so only a new ask follows it.
+  A token that could not be saved is not used.
+- **Registration still waits for the setup**: both consent records and
+  `setup-wizard-completed`.
+- **There is no claim step.** Confirming the code already named the account, so
+  `telemetry-claim.json` is not acted on. A new identity gets the contact details again.
+- **Neither the device code nor the token is ever logged**, put into `errors` or shown
+  by a `repr`.
+- **On a desktop `detail` holds only sentences from `wording.py`**, and the technical
+  text goes to `errors[]` and the log (an identity that could not be saved brings the
+  system's reason into its sentence). `state` is `registering` only while nothing is in
+  the way, because retina-gui shows no `detail` beside it.
 
 ## Conventions
 
@@ -298,7 +371,8 @@ that get re-litigated if the reasoning is not written down.
   next revision did not carry it, so our edit was silently reverted on adoption. **Check
   `NodeConfig.beam_width_deg` when adopting any revision**, and expect to reapply it.
   Checked on adopting `1.2.2` (2026-09-16), `1.4.0` (2026-09-22), `1.6.1`
-  (2026-09-25) and `1.8.0` (2026-12-23): it survived every time, nullable as agreed.
+  (2026-09-25), `1.8.0` (2026-12-23) and `1.9.0` (2026-12-29): it survived every time,
+  nullable as agreed.
   Keep checking anyway.
 - **The spec is the scope.** If a field is not in it, we do not collect it — however
   cheap or obviously useful it looks. Wanting something new means asking the server

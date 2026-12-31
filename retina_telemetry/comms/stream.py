@@ -115,7 +115,7 @@ class DetectionStream:
         if frame is None:
             return False
 
-        if not snapshot.may_stream:
+        if not snapshot.may_stream or not self._state.is_current(snapshot.token):
             # Dropped rather than held. Whatever is in the slot when streaming
             # resumes will be current; this one will not be.
             return False
@@ -126,7 +126,7 @@ class DetectionStream:
             token=snapshot.token,
             timeout_s=self._timeout_s,
         )
-        apply_response(outcome, self._state)
+        apply_response(outcome, self._state, snapshot.token)
 
         if outcome.ok:
             self._sent += 1

@@ -53,15 +53,18 @@ CLOCK_WARN_S = 5.0
 CLAIM_PATH = "/nodes/claim"
 
 
-def apply_response(outcome: Outcome, state: State) -> None:
+def apply_response(outcome: Outcome, state: State, token: str | None = None) -> None:
     """Adopt everything a response implies, whatever endpoint produced it.
 
     Safe to call for any outcome, including failures — a body that carries no
     levels simply applies none.
+
+    ``token`` is the one the request carried, so that an answer to an earlier
+    one can't be taken for news about the present one.
     """
     if outcome.kind is Kind.UNAUTHORIZED:
         # Never re-register. See the module docstring.
-        state.reject_token()
+        state.reject_token(token)
         return
 
     if CLAIM_PATH in outcome.path:
@@ -69,7 +72,7 @@ def apply_response(outcome: Outcome, state: State) -> None:
         return
 
     if outcome.kind is Kind.CONFLICT:
-        state.request_config_resend()
+        state.request_config_resend(token)
         return
 
     body = outcome.body or {}
@@ -82,6 +85,7 @@ def apply_response(outcome: Outcome, state: State) -> None:
         node_ref=_str_or_none(body.get("node_ref")),
         server_time=server_time,
         claim=_claim(body),
+        token=token,
     )
 
     if server_time is not None:

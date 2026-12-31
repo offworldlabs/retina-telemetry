@@ -24,6 +24,9 @@ we bind no ports, and there is no event bus. Every one of these is us pulling.
 
 One HTTP client, three file reads, one file still to be defined.
 
+A desktop has no `/data/mender`, so it has neither 3 nor 5: its id and token come from
+linking (§3). It also reads retina-gui's `link-request.json`.
+
 Outbound, in the same category: a status document this service writes for retina-gui
 to read. We bind no ports, so a file is the
 only way three separate failure modes — no identity, a revoked token, a rejected
@@ -356,6 +359,59 @@ says why.
    placeholder, identical on every node, 12 characters, and it fails the spec's
    pattern. Nothing here should read it. Worth deleting upstream.
 
+### A desktop's identity
+
+A desktop has no Mender, so none of the above applies to it. The server creates its id,
+`dsk` and eight hex digits, when its owner links it, and `board_model` is the
+`DEVICE_TYPE` variable, such as `desktop-macos-arm64`.
+
+**The machine identity** tells one computer from another. It arrives as
+`RETINA_MACHINE_ID`: the lowercase hex SHA-256 of the UTF-8 text
+`retina-desktop-machine:v1:` followed by the computer's own id, trimmed and lowercased.
+
+| System | The computer's own id |
+|---|---|
+| macOS | `IOPlatformUUID` |
+| Windows | `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, 64-bit view |
+| Linux | `/etc/machine-id` |
+
+It is hashed on the host, so the raw value never arrives here. The RETINA Node app
+computes it again at every start of the node. By hand on Linux:
+
+```
+printf 'retina-desktop-machine:v1:%s' "$(tr -d '\n' < /etc/machine-id)" | sha256sum | cut -d' ' -f1
+```
+
+Test vector: `01234567-89AB-CDEF-0123-456789ABCDEF` gives
+`384bc1ca60a026a5d35fe0384b6b071c7f93c4c6e13565799838c71a652b773d`.
+
+Anything but 64 lowercase hex characters counts as no identity, and then nothing is
+requested at all.
+
+**The ask** is `/data/retina-gui/link-request.json`, written by retina-gui when the owner
+asks for a code:
+
+```json
+{ "requested_at": "2026-12-29T11:59:00.123Z" }
+```
+
+A text not handled before starts a new request. It is compared as text, not as a time.
+
+**The identity** is `/data/retina-telemetry/identity.json`, mode `0600`, replaced
+atomically:
+
+```json
+{ "node_id": "dsk1a2b3c4d", "token": "…", "node_ref": "nde…",
+  "machine_id": "<64 hex>", "linked_at": "2026-12-29T12:00:00Z", "revoked": false }
+```
+
+The id is also written alone to `node_id` beside it, mode `0644`. An old `token` file is
+never read. A file that is corrupt, incomplete or off pattern counts as no identity.
+
+**A copied data folder** brings `identity.json` to a computer whose `RETINA_MACHINE_ID`
+differs from the one in it. That computer sends nothing with it, leaves it as it is and
+reports `other_computer` until its owner links it. The original carries on.
+
 ---
 
 ## 4. Configuration
@@ -633,6 +689,9 @@ to get wrong between what the owner was shown and what the server is told.
 All three are required by `Agreements`, so registration needs all of them, and streaming
 needs registration. `licence` being the narrower gate matters only if the others are
 later made optional.
+
+**A desktop's record has no `remote_management`**, because nothing manages a desktop
+remotely. Its registration takes `licence` and `publication` alone.
 
 ### Nothing here is ever synthesised
 

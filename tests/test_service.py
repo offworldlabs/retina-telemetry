@@ -7,7 +7,9 @@ them the ones that catch a payload the pieces each considered fine.
 import contextlib
 import dataclasses
 import json
+import logging
 import re
+import shutil
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -850,7 +852,7 @@ def test_a_rejected_registration_names_the_field_in_the_detail(node, server):
     assert "tx_lat" in detail
     # Named page, not the app: this sentence is rendered by retina-gui itself,
     # so "fix it in retina-gui" is advice to somebody already looking at it.
-    assert "Configuration page" in detail
+    assert "Radar tab" in detail
 
 
 def test_a_refused_registration_says_so_from_the_first_refusal(node, server):
@@ -1171,3 +1173,221 @@ def test_a_dead_loop_outranks_every_other_detail(node, server):
     service.write_status()
 
     assert status(node)["detail"].startswith("internal fault")
+
+
+# ── a desktop, linked to its owner by a code ─────────────────────────
+
+MACHINE = "a1" * 32
+
+
+@pytest.fixture
+def desktop(node, server):
+    """A computer whose owner has finished the setup and not linked it yet.
+
+    What `node` wrote for a Pi stays beside it, the Mender id among it, and an
+    address to claim with is there as well: a desktop must use neither.
+    """
+    agreed = {name: CONSENT[name] for name in ("licence", "publication")}
+    (node / "consent.json").write_text(json.dumps(agreed))
+    write_contact(node, CONTACT)
+    write_claim(node, send_requested_at=just_now())
+    server.linking = True
+    server.link_interval = 1
+    return node
+
+
+def desktop_service(folder, server, monkeypatch, **overrides):
+    """The service on a computer whose radar produces frames."""
+    computer = {
+        "desktop": True,
+        "machine_id": MACHINE,
+        "device_type": "desktop-macos-arm64",
+        "app_version": "0.2.0",
+        "identity_path": folder / "linked" / "identity.json",
+        "link_request_path": folder / "link-request.json",
+        "link_poll_s": 0.05,
+    }
+    service = Service(settings_for(folder, server, **{**computer, **overrides}))
+    monkeypatch.setattr(
+        service.blah2, "poll_detection", lambda: _poll(frame(int(time.time() * 1000)))
+    )
+    return service
+
+
+def link_is(folder, state):
+    return wait_for(lambda: status(folder).get("link", {}).get("state") == state, seconds=5)
+
+
+def link_by_code(folder, server, asked_at):
+    """The owner asks for a code and approves it. Returns the document that showed it."""
+    (folder / "link-request.json").write_text(json.dumps({"requested_at": asked_at}))
+    assert link_is(folder, "waiting")
+    shown = status(folder)
+    server.answer_link("approved")
+    return shown
+
+
+def streams(server):
+    """Whether a frame arrives from now on."""
+    before = len(server.received("detection"))
+    return wait_for(lambda: len(server.received("detection")) > before, seconds=5)
+
+
+def is_silent(server, before=None):
+    """Whether nothing at all arrives for several heartbeats and many frames.
+
+    From now on, or since `before` requests had arrived.
+    """
+    if before is None:
+        time.sleep(0.2)  # what was already on its way
+        before = len(server.requests)
+    time.sleep(0.8)
+    return len(server.requests) == before
+
+
+def test_a_desktop_is_linked_by_a_code_and_streams(desktop, server, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    service = desktop_service(desktop, server, monkeypatch)
+
+    with service_running(service):
+        assert link_is(desktop, "unlinked")
+        assert server.requests == []
+        shown = link_by_code(desktop, server, "2026-12-29T11:59:00.123Z")
+        assert streams(server)
+        assert link_is(desktop, "linked")
+        assert wait_for(lambda: server.received("heartbeat") and server.received("contact"))
+        assert wait_for(lambda: status(desktop)["state"] == "streaming")
+        document = status(desktop)
+
+        for lost in (10_000, 0):  # the internet goes, and comes back
+            server.lose_answers("heartbeat", lost)
+            server.lose_answers("detection", lost)
+            detail = (
+                "There is no connection to the server. Check the internet connection; this "
+                "computer keeps trying by itself."
+            )
+            assert wait_for(lambda: status(desktop)["detail"] == (detail if lost else None))
+
+    code = shown["link"]["user_code"]
+    assert re.fullmatch(r"[A-Z]{4}-[A-Z]{4}", code)
+    assert datetime.fromisoformat(shown["link"].pop("expires_at")) > datetime.now(UTC)
+    assert shown["link"] == {
+        "state": "waiting",
+        "user_code": code,
+        "verification_uri": "https://example.com/link",
+        "verification_uri_complete": f"https://example.com/link/{code}",
+        "asked_at": "2026-12-29T11:59:00.123Z",
+        "offline": False,
+        "reason": None,
+    }
+    assert shown["node_id"] is None
+
+    [registration] = server.received("link_register")
+    assert set(registration.body["agreements"]) == {"licence", "publication"}
+    assert registration.body["board_model"] == "desktop-macos-arm64"
+    assert re.fullmatch(r"dsk[0-9a-f]{8}", document["node_id"])
+    assert (desktop / "linked" / "node_id").read_text() == document["node_id"] + "\n"
+
+    sent = [r for r in server.requests if "Authorization" in r.headers]
+    assert {r.endpoint for r in sent} == {"config", "contact", "heartbeat", "detection"}
+    assert {r.headers.get("Retina-Machine-Id") for r in sent} == {MACHINE}
+    assert len(server.received("config")) == 1
+    assert not server.received("register")
+
+    token = json.loads((desktop / "linked" / "identity.json").read_text())["token"]
+    reported = json.dumps([shown, document]) + caplog.text
+    assert registration.body["device_code"] not in reported
+    assert token not in reported
+    assert not re.search("mender|remote.management", reported, re.IGNORECASE)
+
+
+def test_an_approved_desktop_registers_once_its_setup_is_right(desktop, server, monkeypatch):
+    """Setup can be finished after the owner said yes, and a value corrected
+    after that. Neither needs a restart or another code."""
+    (desktop / "setup-wizard-completed").unlink()
+    good = (desktop / "config.yml").read_text()
+    broken = yaml.safe_load(good)
+    broken["location"]["rx"]["latitude"] = 91.0
+    (desktop / "config.yml").write_text(yaml.safe_dump(broken))
+
+    with service_running(desktop_service(desktop, server, monkeypatch)):
+        link_by_code(desktop, server, "first")
+        assert link_is(desktop, "approved")
+        time.sleep(0.3)  # several looks at the setup
+        assert status(desktop)["state"] == "setup_incomplete"
+        assert "Latitude" not in status(desktop)["detail"]
+
+        (desktop / "setup-wizard-completed").write_text("2026-12-29T12:00:00")
+        assert wait_for(lambda: "Latitude" in status(desktop)["detail"])
+        shown = status(desktop)
+        assert shown["detail"] == (
+            'The setting "Receiver Latitude" isn\'t accepted. Correct it on the '
+            "Radar tab and it is sent again by itself."
+        )
+        # retina-gui shows no detail beside `registering`.
+        assert shown["state"] == "unregistered"
+        assert any("rx_lat" in error for error in shown["errors"])
+        assert not server.received("link_register")
+
+        server.enqueue("link_register", 503)
+        (desktop / "config.yml").write_text(good)
+        assert wait_for(lambda: "no connection" in status(desktop)["detail"])
+        assert status(desktop)["state"] == "unregistered"
+        assert link_is(desktop, "linked")
+        assert "Latitude" not in (status(desktop)["detail"] or "")
+    assert len(server.received("link")) == 1
+
+
+def test_a_desktop_with_a_revoked_token_is_silent_until_linked_again(desktop, server, monkeypatch):
+    with service_running(desktop_service(desktop, server, monkeypatch)):
+        link_by_code(desktop, server, "first")
+        assert streams(server)
+        server.revoke_tokens()
+        assert link_is(desktop, "link_again")
+        assert status(desktop)["state"] == "revoked"
+        assert is_silent(server)
+
+        contacts = len(server.received("contact"))
+        link_by_code(desktop, server, "second")
+        assert streams(server)
+        # The node it is now has not been told whom to ring.
+        assert wait_for(lambda: len(server.received("contact")) == contacts + 1)
+        server.revoke_tokens()
+        assert link_is(desktop, "link_again")
+
+    (desktop / "status.json").unlink()
+    before = len(server.requests)
+    with service_running(desktop_service(desktop, server, monkeypatch)):
+        assert link_is(desktop, "link_again")
+        assert is_silent(server, before)
+
+
+def test_a_copied_data_folder_is_silent_on_another_computer(
+    desktop, server, monkeypatch, tmp_path_factory
+):
+    with service_running(desktop_service(desktop, server, monkeypatch)):
+        link_by_code(desktop, server, "first")
+        assert streams(server)
+    copy = shutil.copytree(desktop, tmp_path_factory.mktemp("other") / "data")
+    (copy / "status.json").unlink()
+    identity = (desktop / "linked" / "identity.json").read_bytes()
+
+    before = len(server.requests)
+    with service_running(desktop_service(copy, server, monkeypatch, machine_id="b2" * 32)):
+        assert link_is(copy, "other_computer")
+        assert is_silent(server, before)
+    assert (copy / "linked" / "identity.json").read_bytes() == identity
+
+    with service_running(desktop_service(desktop, server, monkeypatch)):
+        assert streams(server)
+        assert link_is(desktop, "linked")
+    assert len(server.received("link_register")) == 1
+
+
+def test_a_desktop_without_a_machine_id_asks_for_nothing(desktop, server, monkeypatch):
+    (desktop / "link-request.json").write_text(json.dumps({"requested_at": "first"}))
+
+    with service_running(desktop_service(desktop, server, monkeypatch, machine_id="")):
+        assert link_is(desktop, "unavailable")
+        assert status(desktop)["link"]["reason"] == "no_machine_id"
+        assert is_silent(server, before=0)

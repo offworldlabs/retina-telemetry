@@ -86,6 +86,12 @@ None of the three is ever synthesised. A missing record means the owner was not
 shown that text, so the builder raises ``IncompletePayload`` naming which are
 absent rather than producing a payload that would misrepresent them.
 
+### LinkStartRequest and LinkRegisterRequest — ``link.py``
+
+The two bodies a desktop sends to become a node. Their tables are on
+``build_link_start`` and ``build_linked_registration``, and are not repeated
+here.
+
 ### HeartbeatRequest — ``heartbeat.build_heartbeat``
 
 | Wire field | Source |
@@ -123,7 +129,7 @@ never gave any, and only stage 3 knows which happened.
 
 ## Required nulls
 
-Sixteen fields are *required and nullable* as of spec v1.8.0: the whole of
+Sixteen fields are *required and nullable* as of spec v1.9.0: the whole of
 ``NodeConfig``'s geometry (six coordinates, ``tx_callsign``, and both beam
 fields), ``HeartbeatRequest.config_version``, ``NodeHealth``'s four core
 values, and ``Track.hit`` and ``Track.adsb_hex``. The last two sit inside a

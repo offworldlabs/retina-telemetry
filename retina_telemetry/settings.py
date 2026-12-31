@@ -16,6 +16,7 @@ from retina_telemetry.collect.blah2 import DEFAULT_BASE_URL as BLAH2_URL
 from retina_telemetry.collect.claim import DEFAULT_CLAIM_PATH
 from retina_telemetry.collect.consent import DEFAULT_CONSENT_PATH
 from retina_telemetry.collect.contact import DEFAULT_CONTACT_PATH
+from retina_telemetry.collect.desktop import DEFAULT_LINK_REQUEST_PATH
 from retina_telemetry.collect.host import DEFAULT_DISK_PATH
 from retina_telemetry.collect.identity import (
     DEFAULT_DEVICE_KEY_PATH,
@@ -26,6 +27,7 @@ from retina_telemetry.collect.node_config import DEFAULT_CONFIG_PATH
 from retina_telemetry.collect.tracker import DEFAULT_BASE_URL as TRACKER_URL
 from retina_telemetry.collect.wizard import DEFAULT_WIZARD_FLAG_PATH
 from retina_telemetry.comms.client import DEFAULT_BASE_URL as API_URL
+from retina_telemetry.linked import DEFAULT_IDENTITY_PATH
 from retina_telemetry.state import DEFAULT_TOKEN_PATH
 from retina_telemetry.status import DEFAULT_STATUS_PATH
 
@@ -70,6 +72,26 @@ class Settings:
     config_path: Path = field(default_factory=lambda: _path("CONFIG_PATH", DEFAULT_CONFIG_PATH))
     disk_path: Path = field(default_factory=lambda: _path("DISK_PATH", DEFAULT_DISK_PATH))
 
+    #: Whether this is somebody's own computer rather than a Pi. The one switch
+    #: for everything below, read once when the service is assembled.
+    desktop: bool = field(default_factory=lambda: os.environ.get("RETINA_PLATFORM") == "desktop")
+    #: The next three are passed in by the app that starts the node, at every
+    #: start. See ``collect/desktop.py``.
+    machine_id: str | None = field(default_factory=lambda: os.environ.get("RETINA_MACHINE_ID"))
+    device_type: str | None = field(default_factory=lambda: os.environ.get("DEVICE_TYPE"))
+    app_version: str | None = field(
+        default_factory=lambda: os.environ.get("RETINA_DESKTOP_VERSION")
+    )
+    #: The id and the token of a linked computer. ``link.json`` and ``node_id``
+    #: live beside it.
+    identity_path: Path = field(
+        default_factory=lambda: _path("IDENTITY_PATH", DEFAULT_IDENTITY_PATH)
+    )
+    #: Written by retina-gui when the owner asks for a code.
+    link_request_path: Path = field(
+        default_factory=lambda: _path("LINK_REQUEST_PATH", DEFAULT_LINK_REQUEST_PATH)
+    )
+
     #: Faster than the producer so a CPI is rarely missed between polls. blah2
     #: emits roughly once a second on current hardware — slower than its
     #: configured CPI, because it is processing-bound.
@@ -82,6 +104,9 @@ class Settings:
     #: also ask, which arrives immediately via the resend event.
     config_poll_s: float = field(default_factory=lambda: _float("CONFIG_POLL_S", 30.0))
     status_interval_s: float = field(default_factory=lambda: _float("STATUS_INTERVAL_S", 10.0))
+    #: Somebody is looking at a page while a computer is being linked, so the
+    #: ask is read, and a change shown, about once a second.
+    link_poll_s: float = field(default_factory=lambda: _float("LINK_POLL_S", 1.0))
 
     #: Image tags, passed in by compose. retina_node has no readable source on
     #: a node today, so it is normally absent.

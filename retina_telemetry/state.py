@@ -238,6 +238,15 @@ class State:
                 claim=self._claim,
             )
 
+    def is_current(self, token: str | None) -> bool:
+        """Whether an answer to a request sent with ``token`` is about us now.
+
+        Always, on a node that registers once. :class:`LinkedState` can be
+        given a new identity while a request made with the old one is still
+        being retried, and tells the two apart here.
+        """
+        return True
+
     # ── writing ──────────────────────────────────────────────────────
 
     def next_seq(self) -> int:
@@ -260,8 +269,11 @@ class State:
             self._token_rejected = False
             self._persist_token()
 
-    def reject_token(self) -> None:
+    def reject_token(self, token: str | None = None) -> None:
         """Record that the server refused our token.
+
+        ``token``, here and below, is the one the refused request carried: see
+        :meth:`is_current`. Left out, it means the one we hold.
 
         Does **not** clear it and must never trigger re-registration: treating a
         401 as a reason to register again turns one deliberate revocation into a
@@ -269,6 +281,8 @@ class State:
         so a revocation that is later undone needs no operator action.
         """
         with self._lock:
+            if token is not None and not self.is_current(token):
+                return
             if not self._token_rejected:
                 log.error("server rejected our token; stopping the stream, still heartbeating")
             self._token_rejected = True
@@ -282,6 +296,7 @@ class State:
         node_ref: str | None = None,
         server_time: datetime | None = None,
         claim: Claim | None = None,
+        token: str | None = None,
     ) -> None:
         """Adopt what a response carried, in one atomic step.
 
@@ -301,6 +316,8 @@ class State:
         reported a second earlier.
         """
         with self._lock:
+            if token is not None and not self.is_current(token):
+                return
             if config_version is not None:
                 self._config_version = config_version
 
@@ -342,7 +359,7 @@ class State:
         if config_stale:
             self.config_resend.set()
 
-    def request_config_resend(self) -> None:
+    def request_config_resend(self, token: str | None = None) -> None:
         """Force a ``PUT /nodes/config``, for a 409 on a detection POST.
 
         A 409 says the server does not recognise our ``config_version``, which
@@ -350,16 +367,20 @@ class State:
         route.
         """
         with self._lock:
+            if token is not None and not self.is_current(token):
+                return
             self._config_stale = True
         self.config_resend.set()
 
-    def config_resent(self, config_version: int) -> None:
+    def config_resent(self, config_version: int, token: str | None = None) -> None:
         """Record that the configuration landed and the server's active version.
 
         This is also how a freshly started node gets its first
         ``config_version``, which is why nothing can heartbeat until it happens.
         """
         with self._lock:
+            if token is not None and not self.is_current(token):
+                return
             self._config_version = config_version
             self._config_stale = False
         self.config_resend.clear()

@@ -23,6 +23,15 @@ Each loop is written to be safe when its preconditions do not hold:
     config      waits for the resend event, or notices a local edit.
     status      always runs. A node that can do nothing else must still say so.
 
+## A desktop is the same service with another way in
+
+A Pi is registered under the identity Mender gave it. A desktop has none: its
+owner links it with a code, so the ``link`` loop runs in place of
+``registration``. Which of the two this is gets decided once, in
+``Service.__init__``, and from then on ``Service.linker`` is there only on a
+desktop. A linked computer whose token was refused holds no token at all, so
+the loops above fall silent by their own rules.
+
 ## Nothing here retries
 
 Retry policy is ``comms``'. These loops call into it and take whatever comes
@@ -36,6 +45,7 @@ import logging
 import random
 import signal
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -52,6 +62,7 @@ from retina_telemetry.collect.blah2 import Blah2Client
 from retina_telemetry.collect.claim import Nomination
 from retina_telemetry.collect.consent import Consent
 from retina_telemetry.collect.contact import Contact
+from retina_telemetry.collect.desktop import read_ask, read_computer
 from retina_telemetry.collect.host import HostReader
 from retina_telemetry.collect.identity import DeviceKeyUnavailable, IdentityUnavailable
 from retina_telemetry.collect.node_config import ConfigUnavailable, NodeConfigRaw
@@ -59,9 +70,11 @@ from retina_telemetry.collect.tracker import TrackerClient, TrackerFrame
 from retina_telemetry.comms.client import Client, Kind, Outcome
 from retina_telemetry.comms.levels import apply_response
 from retina_telemetry.comms.lifecycle import NodeState, Registrar, derive_state, explain
+from retina_telemetry.comms.link import Linker, LinkView, refused_setting
 from retina_telemetry.comms.reliable import is_fatal_for_config, send_until_delivered
 from retina_telemetry.comms.stream import DetectionStream, Slot
 from retina_telemetry.errors import Errors
+from retina_telemetry.linked import LinkedState
 from retina_telemetry.settings import Settings
 from retina_telemetry.state import State, with_uptime_fallback
 from retina_telemetry.status import StatusWriter
@@ -70,9 +83,17 @@ from retina_telemetry.wire.config import build_node_config
 from retina_telemetry.wire.contact import build_contact
 from retina_telemetry.wire.detection import build_detection_frame
 from retina_telemetry.wire.heartbeat import build_heartbeat
+from retina_telemetry.wire.link import build_link_start, build_linked_registration
+from retina_telemetry.wire.models import NodeConfig
 from retina_telemetry.wire.registration import IncompletePayload, build_registration
 from retina_telemetry.wire.serialise import to_wire
 from retina_telemetry.wire.tracks import TrackLedger
+from retina_telemetry.wording import (
+    SETTINGS_UNREADABLE,
+    desktop_detail,
+    desktop_trouble,
+    setting_refused,
+)
 
 log = logging.getLogger("retina_telemetry")
 
@@ -88,6 +109,10 @@ log = logging.getLogger("retina_telemetry")
 #: again; acting on an hour-old press would mail a link nobody is waiting for.
 #: The cost of the window is at most one duplicate, from a restart inside it.
 CLAIM_ASK_FRESH_FOR_S = 300.0
+
+#: How long the config loop pauses when it was asked for a configuration while
+#: this computer holds no token.
+UNLINKED_PAUSE_S = 1.0
 
 
 def _refusal_detail(outcome: Outcome) -> str:
@@ -105,8 +130,8 @@ def _refusal_detail(outcome: Outcome) -> str:
         named = f": {field}" if isinstance(field, str) and field else ""
         return (
             f"the server rejected this node's registration{named}. It names one field at a "
-            "time, so there may be more behind this one. Correct it on the Configuration "
-            "page; the node keeps trying and will register on its own once the value is "
+            "time, so there may be more behind this one. Correct it on the Radar "
+            "tab; the node keeps trying and will register on its own once the value is "
             "accepted."
         )
     if outcome.kind in (Kind.REFUSED, Kind.RATE_LIMITED):
@@ -124,6 +149,13 @@ def _refusal_detail(outcome: Outcome) -> str:
     )
 
 
+def _invalid_setting(exc: ValueError) -> str | None:
+    """The field of the configuration that a payload could not be built with."""
+    if isinstance(exc, pydantic.ValidationError) and exc.title == NodeConfig.__name__:
+        return str(exc.errors()[0]["loc"][0])
+    return None
+
+
 class Service:
     """Everything, assembled."""
 
@@ -131,13 +163,25 @@ class Service:
         self.settings = settings or Settings()
         self.stop = threading.Event()
 
-        self.state = State(self.settings.token_path)
         self.errors = Errors()
+        #: What links this computer to its owner. ``None`` on a Pi, and every
+        #: difference between the two asks this.
+        self.linker: Linker | None = None
+        if self.settings.desktop:
+            self._start_as_desktop()
+        else:
+            self.state = State(self.settings.token_path)
+            self.client = Client(self.settings.api_url)
         #: Loops that raised and will not come back. Reported in the status
         #: document, because a stopped loop is otherwise indistinguishable
         #: from a node that is simply quiet.
         self._dead_loops: set[str] = set()
         self.status = StatusWriter(self.settings.status_path)
+        #: Held from reading the state to replacing the file, so that a loop
+        #: that read earlier cannot overwrite a newer document.
+        self._status_lock = threading.Lock()
+        #: The link and the node id the document says now. Desktop only.
+        self._shown_link: tuple[LinkView, str | None] | None = None
         self.slot = Slot()
 
         self.blah2 = Blah2Client(self.settings.blah2_url)
@@ -148,7 +192,6 @@ class Service:
         self.tracks = TrackLedger()
         self.host = HostReader(disk_path=self.settings.disk_path)
 
-        self.client = Client(self.settings.api_url)
         self.registrar = Registrar(self.client, self.state)
         self.stream = DetectionStream(self.client, self.state, self.slot)
 
@@ -159,6 +202,9 @@ class Service:
         # successful re-read wiped a rejection the operator still had to fix.
         self._config_unreadable: str | None = None
         self._config_rejected: str | None = None
+        #: The configuration `_config_rejected` is about and the setting it
+        #: names, together because two loops write them and others read them.
+        self._rejected: tuple[NodeConfigRaw, str | None] | None = None
         #: The contact document as last accepted by the server, so the next
         #: read can tell whether anything changed. Process-local like `seq`:
         #: nothing but the token is persisted, so a restart re-sends once,
@@ -177,6 +223,36 @@ class Service:
         #: the node is already registered to send.
         self._registration_refused: str | None = None
 
+    def _start_as_desktop(self) -> None:
+        self.computer = computer = read_computer(
+            self.settings.machine_id, self.settings.device_type, self.settings.app_version
+        )
+        self.state = LinkedState(self.settings.identity_path, computer.machine_id)
+        self.client = Client(self.settings.api_url, machine_id=computer.machine_id)
+
+        # Without a machine id nothing is ever asked, so there is no body.
+        start: dict[str, Any] = {}
+        if computer.machine_id is not None:
+            try:
+                start = build_link_start(
+                    machine_id=computer.machine_id,
+                    device_type=computer.device_type,
+                    app_version=computer.app_version,
+                )
+            except ValueError:
+                # The server refuses the empty body, and that refusal is what
+                # the owner sees. Raising here would leave no status document.
+                fault = f"DEVICE_TYPE {computer.device_type!r} is not one a desktop can have"
+                self.errors.add(f"link: {fault}")
+                log.error("%s; this computer cannot be linked", fault)
+        self.linker = Linker(
+            self.client,
+            self.state,
+            self.settings.identity_path.with_name("link.json"),
+            start_payload=start,
+            on_error=self.errors.add,
+        )
+
     # ── node facts, re-read rather than cached ───────────────────────
     #
     # Cheap file reads, and re-reading means an operator fixing a problem takes
@@ -184,6 +260,9 @@ class Service:
     # between opting in and having to bounce the container.
 
     def node_id(self) -> str | None:
+        if self.linker is not None:
+            identity = self.state.identity
+            return identity.node_id if identity else None
         try:
             return identity_reader.read_node_id(self.settings.node_id_path)
         except IdentityUnavailable as exc:
@@ -214,6 +293,8 @@ class Service:
         return config
 
     def current_state(self) -> NodeState:
+        if self.linker is not None:
+            return self._desktop_state(self.linker.view())
         record = self.consent()
         return derive_state(
             self.state.snapshot(),
@@ -227,6 +308,42 @@ class Service:
             detections_flowing=self.blah2.last_poll_ok,
             ever_detected=self.blah2.has_produced,
         )
+
+    def _desktop_state(self, link: LinkView, trouble: str | None = None) -> NodeState:
+        """``trouble`` is what is in the way of a registration, if anything is.
+
+        retina-gui shows no detail beside ``registering``, which it takes for a
+        state that passes by itself.
+        """
+        record = self.consent()
+        state = derive_state(
+            self.state.snapshot(),
+            # Never a fault here: the id comes from the server, with the link.
+            has_identity=True,
+            licence_accepted=record.may_stream,
+            # Nobody but the owner manages a desktop, so nobody is asked for
+            # the third record.
+            all_records_present=record.may_stream and record.publication is not None,
+            setup_complete=self.setup_complete(),
+            registering=link.state == "approved" and trouble is None,
+            detections_flowing=self.blah2.last_poll_ok,
+            ever_detected=self.blah2.has_produced,
+        )
+        if state is NodeState.UNREGISTERED and link.state == "link_again":
+            # The refused token is gone, so the snapshot cannot say it.
+            return NodeState.REVOKED
+        return state
+
+    def _settings_fault(self, config: NodeConfigRaw | None) -> str | None:
+        if config is None:
+            return SETTINGS_UNREADABLE
+        # Only while the file still holds what was rejected. A correction is
+        # not sent while nothing is linked, and an undone edit never is, so
+        # nothing else would take the sentence away.
+        rejected = self._rejected if self._config_rejected else None
+        if rejected is None or rejected[0] != config:
+            return None
+        return setting_refused(rejected[1])
 
     # ── the loops ────────────────────────────────────────────────────
 
@@ -308,6 +425,7 @@ class Service:
         them stale.
         """
         last_sent: NodeConfigRaw | None = None
+        contact_token: str | None = None
         while not self.stop.is_set():
             requested = self.state.config_resend.wait(self.settings.config_poll_s)
             if self.stop.is_set():
@@ -316,14 +434,26 @@ class Service:
             # Nothing to send with until registration has happened, and the
             # request would only earn a 401. The resend event stays set, so the
             # first pass after a token arrives sends immediately.
-            if not self.state.snapshot().registered:
+            token = self.state.snapshot().token
+            if token is None:
+                if requested:
+                    # Still set, so without a pause this would spin. A Pi never
+                    # gets here: its token does not go away.
+                    self.stop.wait(min(self.settings.config_poll_s, UNLINKED_PAUSE_S))
                 continue
+            if token != contact_token:
+                # A computer that was linked again may be another node, which
+                # holds none of what the last one was told.
+                contact_token = token
+                self._contact_sent = None
 
             # Before the configuration, and deliberately not behind it: a node
             # whose config.yml is unreadable can still say who owns it, and
             # that is exactly the node somebody needs to ring.
             self._send_contact_if_changed()
-            self._send_claim_if_needed()
+            if self.linker is None:
+                # A desktop has its owner from the moment it is linked.
+                self._send_claim_if_needed()
 
             config = self.node_config()
             if config is None:
@@ -337,7 +467,14 @@ class Service:
         """Always runs. A node that can do nothing else must still say so."""
         while not self.stop.is_set():
             self.write_status()
-            self.stop.wait(self.settings.status_interval_s)
+            if self.linker is None:
+                self.stop.wait(self.settings.status_interval_s)
+                continue
+            # The link loop shows its own changes, but one request can hold it
+            # for half a minute, and what it is asking for is worth showing.
+            due = time.monotonic() + self.settings.status_interval_s
+            while time.monotonic() < due and not self.stop.wait(self.settings.link_poll_s):
+                self._show_link()
 
     def registration_loop(self) -> None:
         """Register once, then stop. Never re-registers.
@@ -378,7 +515,64 @@ class Service:
             if self.stop.wait(self.registrar.delay_before_retry(outcome)):
                 return
 
+    def link_loop(self) -> None:
+        """What a desktop runs in place of ``registration_loop``.
+
+        It never ends, because a link can: the owner unlinks the computer, or
+        links it again.
+        """
+        assert self.linker is not None
+        while not self.stop.is_set():
+            self.linker.step(read_ask(self.settings.link_request_path), self._link_registration)
+            self._show_link()
+            self.stop.wait(self.settings.link_poll_s)
+
+    def _show_link(self) -> None:
+        """Write the status document now if the link is not what it says.
+
+        Somebody is looking at a page while a computer is linked. This also
+        catches what other loops find out, like a token that was refused.
+        """
+        assert self.linker is not None
+        if (self.linker.view(), self.node_id()) != self._shown_link:
+            self.write_status()
+
     # ── payloads ─────────────────────────────────────────────────────
+
+    def _link_registration(self, device_code: str) -> dict[str, Any] | None:
+        """The body that turns an approved link into a node.
+
+        Built from the files on every try, about once a second, so finishing
+        the setup or correcting a value takes effect by itself. ``None`` while
+        something is missing, for the same reasons as on a Pi; the status
+        document names them, so nothing is logged each time.
+        """
+        machine_id = self.computer.machine_id
+        if machine_id is None or not self.setup_complete():
+            return None
+        config = self.node_config()
+        if config is None:
+            return None
+        try:
+            payload = build_linked_registration(
+                device_code=device_code,
+                machine_id=machine_id,
+                device_type=self.computer.device_type,
+                consent=self.consent(),
+                config=config,
+            )
+        except IncompletePayload:
+            return None
+        except ValueError as exc:
+            rejected = f"configuration rejected: {exc}"
+            if rejected != self._config_rejected:
+                self.errors.add(f"registration: {exc}")
+                log.warning("cannot build a registration payload: %s", exc)
+            self._rejected = (config, _invalid_setting(exc))
+            self._config_rejected = rejected
+            return None
+        self._config_rejected = None
+        return payload
 
     def _registration_payload(self) -> dict[str, Any] | None:
         # Checked before anything is read: until the wizard is finished, the
@@ -683,11 +877,13 @@ class Service:
             # past 90, an fc_hz below the minimum. Those could previously kill
             # this loop, and a node that cannot report its configuration is
             # exactly the node worth hearing from.
+            self._rejected = (config, _invalid_setting(exc))
             self._config_rejected = str(exc)
             self.errors.add(f"config: {exc}")
             self.state.config_resend.clear()
             return False
 
+        token = self.state.snapshot().token
         outcome = send_until_delivered(
             self.client,
             "PUT",
@@ -695,7 +891,7 @@ class Service:
             lambda: payload,
             state=self.state,
             stop=self.stop,
-            token=self.state.snapshot().token,
+            token=token,
         )
         if outcome is None:
             return False
@@ -703,7 +899,7 @@ class Service:
         if outcome.ok:
             version = (outcome.body or {}).get("config_version")
             if isinstance(version, int):
-                self.state.config_resent(version)
+                self.state.config_resent(version, token)
             self._config_rejected = None
             return True
 
@@ -711,12 +907,40 @@ class Service:
             # The node cannot stream at all until somebody edits the
             # configuration, so this has to reach the status document rather
             # than be retried into silence.
+            self._rejected = (config, refused_setting(outcome))
             self._config_rejected = f"the server rejected this configuration: {outcome.describe()}"
             self.errors.add(self._config_rejected)
             self.state.config_resend.clear()
         return False
 
     def write_status(self) -> None:
+        with self._status_lock:
+            if self.linker is None:
+                self._write_status()
+            else:
+                self._write_desktop_status(self.linker.view())
+
+    def _write_desktop_status(self, link: LinkView) -> None:
+        config = self.node_config()
+        trouble = desktop_trouble(
+            link,
+            part_stopped=bool(self._dead_loops),
+            settings_fault=self._settings_fault(config),
+        )
+        state = self._desktop_state(link, trouble)
+        node_id = self.node_id()
+        self.status.write(
+            state=str(state),
+            snapshot=self.state.snapshot(),
+            node_id=node_id,
+            detail=trouble
+            or desktop_detail(state, link, located=config is None or config.is_located),
+            errors=self.errors.snapshot(),
+            link=link.block(),
+        )
+        self._shown_link = (link, node_id)
+
+    def _write_status(self) -> None:
         state = self.current_state()
         self.status.write(
             state=str(state),
@@ -808,6 +1032,11 @@ class Service:
         log.info("starting; api=%s blah2=%s", self.settings.api_url, self.settings.blah2_url)
         self.write_status()
 
+        way_in = (
+            ("registration", self.registration_loop)
+            if self.linker is None
+            else ("link", self.link_loop)
+        )
         threads = [
             threading.Thread(target=self._supervised(name, loop), name=name, daemon=True)
             for name, loop in (
@@ -816,7 +1045,7 @@ class Service:
                 ("heartbeat", self.heartbeat_loop),
                 ("config", self.config_loop),
                 ("status", self.status_loop),
-                ("registration", self.registration_loop),
+                way_in,
             )
         ]
         for thread in threads:

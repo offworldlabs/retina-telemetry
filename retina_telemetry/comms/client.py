@@ -51,6 +51,10 @@ REGISTER_TIMEOUT_S = (3.05, 30.0)
 
 USER_AGENT = "retina-telemetry"
 
+#: Which computer a linked node's request comes from, so that its token is
+#: worth nothing on another one.
+MACHINE_HEADER = "Retina-Machine-Id"
+
 
 class Kind(StrEnum):
     """What a response means, in the spec's own terms.
@@ -63,6 +67,8 @@ class Kind(StrEnum):
     OK = auto()
     #: 401 — token bad, revoked or expired. Stop streaming, keep heartbeating,
     #: and never re-register: that turns a deliberate revocation into a storm.
+    #: Also the one 403 that names its reason, ``wrong_machine``: the token was
+    #: given to another computer, so it is no good here either.
     UNAUTHORIZED = auto()
     #: 403 — registration refused, deliberately without saying why. Unknown
     #: device, not yet accepted by Mender, already holding a token, or in
@@ -175,9 +181,14 @@ class Client:
         *,
         timeout_s: tuple[float, float] | float = DEFAULT_TIMEOUT_S,
         session: Any = None,
+        machine_id: str | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout_s = timeout_s
+        self._machine_id = machine_id
+        #: Whether the last request, whichever thread made it, got no usable
+        #: answer: none at all, or a server error.
+        self.offline = False
 
         if session is None:
             import requests
@@ -234,6 +245,8 @@ class Client:
                 request to add headers that depend on the final body.
         """
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if token and self._machine_id:
+            headers[MACHINE_HEADER] = self._machine_id
 
         try:
             response = self._session.request(
@@ -248,6 +261,7 @@ class Client:
             # Deliberately broad: requests raises a family of exceptions for
             # DNS, connection, TLS and timeout, and every one of them means the
             # same thing to a caller — no answer, try later.
+            self.offline = True
             return Outcome(
                 kind=Kind.UNREACHABLE,
                 status=None,
@@ -261,7 +275,9 @@ class Client:
         date = _date(response)
         if date is not None:
             self._server_clock = (date, arrived)
-        return _classify(method, path, response)
+        outcome = _classify(method, path, response)
+        self.offline = outcome.kind is Kind.SERVER_ERROR
+        return outcome
 
 
 def _classify(method: str, path: str, response: Any) -> Outcome:
@@ -279,6 +295,8 @@ def _classify(method: str, path: str, response: Any) -> Outcome:
         409: Kind.CONFLICT,
         429: Kind.RATE_LIMITED,
     }.get(status, Kind.SERVER_ERROR if status >= 500 else Kind.INVALID)
+    if status == 403 and (body or {}).get("error") == "wrong_machine":
+        kind = Kind.UNAUTHORIZED
 
     detail = (body or {}).get("detail") or (body or {}).get("error") or ""
     error = f"{method} {path} → {status}" + (f": {detail}" if detail else "")
